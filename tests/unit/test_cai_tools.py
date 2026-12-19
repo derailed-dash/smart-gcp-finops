@@ -329,3 +329,28 @@ def test_get_cai_history_for_resource_caching_and_logging(mock_history, mock_log
         "//compute.googleapis.com/projects/p1/zones/z1/disks/d1",
         1,
     )
+
+
+@patch("finops_agent.app_utils.cai_tools.enrich_with_cai_metadata")
+def test_get_cai_metadata_org_scope_caches_and_evicts_expired(mock_enrich):
+    """Verify org-scope early return populates _METADATA_CACHE and sweeps expired entries."""
+    import time
+
+    from finops_agent.app_utils.cai_tools import _METADATA_CACHE
+
+    old_org = settings.google_cloud_organization
+    settings.google_cloud_organization = "12345678"
+    try:
+        res_name = "//compute.googleapis.com/projects/p1/zones/z1/disks/d1"
+        _METADATA_CACHE[("//stale",)] = (time.time() - 10, [{"state": "STALE"}])
+        mock_enrich.return_value = [{"resource_name": res_name, "cai_metadata": {"state": "READY"}}]
+
+        first = get_cai_metadata_for_resources([res_name])
+        second = get_cai_metadata_for_resources([res_name])
+
+        assert first == [{"state": "READY"}]
+        assert second == [{"state": "READY"}]
+        assert ("//stale",) not in _METADATA_CACHE
+        assert mock_enrich.call_count == 1
+    finally:
+        settings.google_cloud_organization = old_org

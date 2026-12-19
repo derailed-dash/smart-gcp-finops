@@ -50,25 +50,24 @@ def test_estimate_zombie_cost():
 
 
 @patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
-@patch("finops_agent.app_utils.dashboard_data.bigquery.Client")
-@patch("finops_agent.app_utils.dashboard_data.default")
-def test_get_actual_dashboard_metrics(mock_default, mock_bq_client_class, mock_list_zombies):
-    mock_default.return_value = (MagicMock(), "fake-project")
-
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics(mock_get_bq_client, mock_list_zombies):
     # Mock BigQuery Client and query results
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
 
     # Setup month query mock results
     now_utc = datetime.now(UTC)
     mock_month_row_1 = MagicMock()
     mock_month_row_1.billing_month = now_utc.strftime("%Y-%m")
     mock_month_row_1.monthly_cost = 1000.0
+    mock_month_row_1.currency = "GBP"
 
     mock_month_row_2 = MagicMock()
     prev_month = now_utc.replace(day=1) - timedelta(days=1)
     mock_month_row_2.billing_month = prev_month.strftime("%Y-%m")
     mock_month_row_2.monthly_cost = 800.0
+    mock_month_row_2.currency = "GBP"
 
     # Setup daily query mock results
     mock_daily_row_1 = MagicMock()
@@ -143,21 +142,23 @@ def test_get_actual_dashboard_metrics(mock_default, mock_bq_client_class, mock_l
     expected_forecast = round((1000.0 / now_utc.day) * days_in_month, 2)
     assert metrics["forecast"] == expected_forecast
 
+    # Verify currency was folded into month_query (no separate SELECT DISTINCT currency scan)
+    executed_sqls = [call.args[0] for call in mock_client.query.call_args_list]
+    assert not any("SELECT DISTINCT currency" in sql for sql in executed_sqls)
+    assert any("ANY_VALUE(currency)" in sql for sql in executed_sqls)
+    assert metrics["currency"] == "GBP"
+
     # Verify that explicit client_day and client_month_days are prioritized correctly
     metrics_custom = get_actual_dashboard_metrics(client_day=15, client_month_days=30)
     assert metrics_custom["forecast"] == 2000.0
 
 
 @patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
-@patch("finops_agent.app_utils.dashboard_data.bigquery.Client")
-@patch("finops_agent.app_utils.dashboard_data.default")
-def test_get_actual_dashboard_metrics_with_allowed_projects(
-    mock_default, mock_bq_client_class, mock_list_zombies
-):
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_with_allowed_projects(mock_get_bq_client, mock_list_zombies):
     """Test get_actual_dashboard_metrics scopes costs and zombies to allowed projects."""
-    mock_default.return_value = (MagicMock(), "fake-project")
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
 
     mock_job = MagicMock()
     mock_job.result.return_value = []
@@ -204,15 +205,11 @@ def test_execute_dashboard_query_evicts_expired_entries():
 
 
 @patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
-@patch("finops_agent.app_utils.dashboard_data.bigquery.Client")
-@patch("finops_agent.app_utils.dashboard_data.default")
-def test_get_actual_dashboard_metrics_sorts_allowed_projects(
-    mock_default, mock_bq_client_class, mock_list_zombies
-):
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_sorts_allowed_projects(mock_get_bq_client, mock_list_zombies):
     """Verify project IN (...) clause is deterministically sorted for stable query cache keys."""
-    mock_default.return_value = (MagicMock(), "fake-project")
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
 
     mock_job = MagicMock()
     mock_job.result.return_value = []
@@ -226,17 +223,15 @@ def test_get_actual_dashboard_metrics_sorts_allowed_projects(
 
 
 @patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
-@patch("finops_agent.app_utils.dashboard_data.bigquery.Client")
-@patch("finops_agent.app_utils.dashboard_data.default")
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_sorts_dates_across_year_boundary(
-    mock_default, mock_bq_client_class, mock_list_zombies
+    mock_get_bq_client, mock_list_zombies
 ):
     """Verify daily trend dates sort chronologically across December-to-January year boundaries."""
     from datetime import date
 
-    mock_default.return_value = (MagicMock(), "fake-project")
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
     mock_list_zombies.return_value = []
 
     rows = []
@@ -267,15 +262,13 @@ def test_get_actual_dashboard_metrics_sorts_dates_across_year_boundary(
 
 
 @patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
-@patch("finops_agent.app_utils.dashboard_data.bigquery.Client")
-@patch("finops_agent.app_utils.dashboard_data.default")
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_rejects_trailing_newline_project_id(
-    mock_default, mock_bq_client_class, mock_list_zombies
+    mock_get_bq_client, mock_list_zombies
 ):
     """Verify project ID sanitisation uses fullmatch so trailing newlines are rejected."""
-    mock_default.return_value = (MagicMock(), "fake-project")
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
     mock_list_zombies.return_value = []
 
     mock_job = MagicMock()

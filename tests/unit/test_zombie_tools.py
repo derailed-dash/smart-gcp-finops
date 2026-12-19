@@ -109,17 +109,14 @@ def test_list_zombie_resources_with_org_optimized(
         settings.google_cloud_organization = old_org
 
 
-@patch("finops_agent.app_utils.zombie_tools.bigquery.Client")
-@patch("finops_agent.app_utils.zombie_tools.get_credentials")
-def test_get_active_billing_projects(mock_get_credentials, mock_bq_client_class):
+@patch("finops_agent.app_utils.zombie_tools._get_bq_client")
+def test_get_active_billing_projects(mock_get_bq_client):
     from unittest.mock import MagicMock
 
     from finops_agent.app_utils.zombie_tools import get_active_billing_projects
 
-    mock_get_credentials.return_value = MagicMock()
-
     mock_client = MagicMock()
-    mock_bq_client_class.return_value = mock_client
+    mock_get_bq_client.return_value = mock_client
 
     mock_row_1 = MagicMock()
     mock_row_1.id = "active-project-1"
@@ -184,4 +181,23 @@ def test_list_zombie_resources_state_cache(mock_search):
         "UNATTACHED_DISKS", project_id="my-scoped-project", tool_context=mock_context
     )
     assert results2 == results1
+    mock_search.assert_not_called()
+
+
+@patch("finops_agent.app_utils.zombie_tools.search_zombie_resources")
+def test_list_zombie_resources_evicts_expired_global_cache(mock_search):
+    """Verify expired global zombie cache entries are purged on lookup."""
+    import time
+
+    from finops_agent.app_utils.zombie_tools import _ZOMBIE_CACHE
+
+    now = time.time()
+    _ZOMBIE_CACHE[("IDLE_IPS", "expired-proj")] = (now - 10, [{"name": "stale"}])
+    _ZOMBIE_CACHE[("UNATTACHED_DISKS", "fresh-proj")] = (now + 60, [{"name": "fresh"}])
+
+    res = list_zombie_resources("UNATTACHED_DISKS", project_id="fresh-proj")
+
+    assert res == [{"name": "fresh"}]
+    assert ("IDLE_IPS", "expired-proj") not in _ZOMBIE_CACHE
+    assert ("UNATTACHED_DISKS", "fresh-proj") in _ZOMBIE_CACHE
     mock_search.assert_not_called()

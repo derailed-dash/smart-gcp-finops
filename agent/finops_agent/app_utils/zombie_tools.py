@@ -19,13 +19,12 @@ import threading
 import time
 
 from google.adk.tools import ToolContext
-from google.cloud import bigquery
 
-from finops_agent.app_utils.credentials import get_credentials
 from finops_agent.app_utils.project_discovery import (
     get_projects_in_org,
     list_billing_projects,
 )
+from finops_agent.app_utils.tools import _get_bq_client
 from finops_agent.app_utils.zombie_resources import search_zombie_resources
 from finops_agent.config import settings
 
@@ -48,10 +47,7 @@ def get_active_billing_projects(tool_context: ToolContext | None = None) -> list
             return tool_context.state["active_billing_projects"]
 
     try:
-        credentials = get_credentials()
-        client = bigquery.Client(
-            credentials=credentials, project=settings.google_cloud_billing_project
-        )
+        client = _get_bq_client()
 
         billing_suffix = settings.google_cloud_billing_account.replace("-", "_")
         standard_table_id = f"{settings.google_cloud_billing_project}.{settings.billing_export_dataset}.gcp_billing_export_v1_{billing_suffix}"
@@ -111,19 +107,21 @@ def list_zombie_resources(
                 )
                 return cached_data
 
-    # 2. Thread-safe global cache check
+    # 2. Thread-safe global cache check (with expired entry eviction)
     with _ZOMBIE_LOCK:
+        expired_keys = [k for k, (expiry, _) in _ZOMBIE_CACHE.items() if now > expiry]
+        for ek in expired_keys:
+            del _ZOMBIE_CACHE[ek]
         if cache_key in _ZOMBIE_CACHE:
             expiry, cached_data = _ZOMBIE_CACHE[cache_key]
-            if now <= expiry:
-                logger.debug(
-                    f"Global cache hit for zombie resource search: {category} (project: {project_id})"
-                )
-                # Sync back to session state for subsequent turns
-                if tool_context and tool_context.state:
-                    state_key = f"zombies_{category}_{project_id}"
-                    tool_context.state[state_key] = (expiry, cached_data)
-                return cached_data
+            logger.debug(
+                f"Global cache hit for zombie resource search: {category} (project: {project_id})"
+            )
+            # Sync back to session state for subsequent turns
+            if tool_context and tool_context.state:
+                state_key = f"zombies_{category}_{project_id}"
+                tool_context.state[state_key] = (expiry, cached_data)
+            return cached_data
 
     logger.debug(
         f"Cache miss for zombie resource search: {category} (project: {project_id}). Scanning assets..."
@@ -151,11 +149,12 @@ def list_zombie_resources(
 
         scope = f"projects/{project_id}"
         results_list = search_zombie_resources(scope=scope, category=category)
+        expiry = time.time() + ZOMBIE_CACHE_TTL
         with _ZOMBIE_LOCK:
-            _ZOMBIE_CACHE[cache_key] = (now + ZOMBIE_CACHE_TTL, results_list)
+            _ZOMBIE_CACHE[cache_key] = (expiry, results_list)
         if tool_context and tool_context.state:
             state_key = f"zombies_{category}_{project_id}"
-            tool_context.state[state_key] = (now + ZOMBIE_CACHE_TTL, results_list)
+            tool_context.state[state_key] = (expiry, results_list)
         return results_list
 
     # Otherwise, scan all allowed projects
@@ -208,12 +207,13 @@ def list_zombie_resources(
 
     results_list = list(all_zombies_map.values())
 
+    expiry = time.time() + ZOMBIE_CACHE_TTL
     with _ZOMBIE_LOCK:
-        _ZOMBIE_CACHE[cache_key] = (now + ZOMBIE_CACHE_TTL, results_list)
+        _ZOMBIE_CACHE[cache_key] = (expiry, results_list)
 
     if tool_context and tool_context.state:
         state_key = f"zombies_{category}_{project_id}"
-        tool_context.state[state_key] = (now + ZOMBIE_CACHE_TTL, results_list)
+        tool_context.state[state_key] = (expiry, results_list)
 
     return results_list
 

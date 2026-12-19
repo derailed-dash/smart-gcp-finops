@@ -342,3 +342,33 @@ def test_investigate_today_service_logs_detects_operational_anomaly(mock_context
             assert len(mock_context.state["anomaly_details"]) == 1
 
 
+def test_in_memory_bq_cache_evicts_lru_sessions(mock_settings, mock_bq_client):
+    """Verify _IN_MEMORY_BQ_CACHE enforces MAX_IN_MEMORY_BQ_SESSIONS with LRU eviction."""
+    from finops_agent.app_utils import tools
+
+    tools._IN_MEMORY_BQ_CACHE.clear()
+    try:
+        with patch.object(tools, "MAX_IN_MEMORY_BQ_SESSIONS", 2):
+            for sid in ("sess-1", "sess-2"):
+                ctx = MagicMock()
+                ctx.session.id = sid
+                ctx.state = {"allowed_projects": ["proj-a"]}
+                execute_cached_bigquery_sql("SELECT 1", ctx)
+
+            # Touch sess-1 so sess-2 becomes the least-recently-used session
+            ctx1 = MagicMock()
+            ctx1.session.id = "sess-1"
+            ctx1.state = {"allowed_projects": ["proj-a"]}
+            execute_cached_bigquery_sql("SELECT 1", ctx1)
+
+            ctx3 = MagicMock()
+            ctx3.session.id = "sess-3"
+            ctx3.state = {"allowed_projects": ["proj-a"]}
+            execute_cached_bigquery_sql("SELECT 1", ctx3)
+
+            assert "sess-2" not in tools._IN_MEMORY_BQ_CACHE
+            assert set(tools._IN_MEMORY_BQ_CACHE.keys()) == {"sess-1", "sess-3"}
+    finally:
+        tools._IN_MEMORY_BQ_CACHE.clear()
+
+

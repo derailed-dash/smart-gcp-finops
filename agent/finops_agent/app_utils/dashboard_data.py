@@ -21,9 +21,9 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-from google.auth import default
 from google.cloud import bigquery
 
+from finops_agent.app_utils.tools import _get_bq_client
 from finops_agent.app_utils.zombie_tools import list_zombie_resources
 from finops_agent.config import settings
 
@@ -116,10 +116,7 @@ def get_actual_dashboard_metrics(
     }
 
     try:
-        credentials, _ = default()
-        client = bigquery.Client(
-            credentials=credentials, project=settings.google_cloud_billing_project
-        )
+        client = _get_bq_client()
     except Exception as e:
         logger.error(f"Failed to initialize BigQuery client for dashboard data: {e}")
         return fallback_response
@@ -137,30 +134,16 @@ def get_actual_dashboard_metrics(
             proj_list = ", ".join(f"'{p}'" for p in sanitized_projects)
             project_filter = f"AND project.id IN ({proj_list})"
 
-    # Get actual billing currency dynamically from standard table
-    currency = "GBP"
-    try:
-        currency_query = f"""
-        SELECT DISTINCT currency
-        FROM `{standard_table_id}`
-        WHERE usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
-        {project_filter}
-        LIMIT 1
-        """
-        cur_results = execute_dashboard_query(client, currency_query)
-        if cur_results:
-            currency = cur_results[0].currency or "GBP"
-    except Exception as e:
-        logger.error(f"Error querying dynamic currency: {e}")
-
     # Construct SQL Queries
+    currency = "GBP"
     now = datetime.now(UTC)
     current_year_month = now.strftime("%Y-%m")
 
     month_query = f"""
     SELECT
       FORMAT_TIMESTAMP('%Y-%m', usage_start_time) as billing_month,
-      SUM(cost) as monthly_cost
+      SUM(cost) as monthly_cost,
+      ANY_VALUE(currency) as currency
     FROM `{standard_table_id}`
     WHERE usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 2 MONTH))
     {project_filter}
@@ -195,23 +178,41 @@ def get_actual_dashboard_metrics(
     ORDER BY monthly_cost DESC
     """
 
+    telemetry_day_query = f"""
+    SELECT EXTRACT(DAY FROM MAX(usage_start_time)) as max_day
+    FROM `{standard_table_id}`
+    WHERE usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
+    {project_filter}
+    """
+
     # Dispatch tasks concurrently via ThreadPoolExecutor
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    with ThreadPoolExecutor(max_workers=6) as executor:
         future_month = executor.submit(execute_dashboard_query, client, month_query)
         future_daily = executor.submit(execute_dashboard_query, client, daily_query)
         future_explorer = executor.submit(execute_dashboard_query, client, explorer_query)
+        future_telemetry_day = (
+            executor.submit(execute_dashboard_query, client, telemetry_day_query)
+            if client_day is None
+            else None
+        )
         future_disks = executor.submit(list_zombie_resources, "UNATTACHED_DISKS")
         future_ips = executor.submit(list_zombie_resources, "IDLE_IPS")
 
-        # 2. Process Month-to-Date Spend and MoM Change
+        # 2. Process Month-to-Date Spend, Currency, and MoM Change
         mtd_spend = 0.0
         mtd_change = 0.0
         forecast = 0.0
 
         try:
             month_results = future_month.result()
+
+            for row in month_results:
+                cur = getattr(row, "currency", None)
+                if isinstance(cur, str) and cur:
+                    currency = cur
+                    break
 
             costs = {
                 row.billing_month: float(row.monthly_cost or 0.0)
@@ -238,13 +239,9 @@ def get_actual_dashboard_metrics(
             else:
                 elapsed_days = max(now.day, 1)
                 try:
-                    telemetry_day_query = f"""
-                    SELECT EXTRACT(DAY FROM MAX(usage_start_time)) as max_day
-                    FROM `{standard_table_id}`
-                    WHERE usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
-                    {project_filter}
-                    """
-                    day_results = execute_dashboard_query(client, telemetry_day_query)
+                    day_results = (
+                        future_telemetry_day.result() if future_telemetry_day is not None else []
+                    )
                     if day_results and day_results[0].max_day is not None:
                         elapsed_days = max(int(day_results[0].max_day), 1)
                         elapsed_days = min(elapsed_days, days_in_month)
