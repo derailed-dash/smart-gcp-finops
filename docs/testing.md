@@ -381,7 +381,7 @@ def test_agent_with_mocked_bigquery(mocker):
 
 ### 3-Tier Rubric (`tiered-rubric-loop`)
 
-FinSavant defines permanent binary verification assertions (`B1`–`B7`) in [docs/RUBRIC.md](RUBRIC.md):
+FinSavant defines permanent binary verification assertions (`B1`–`B8`) in [docs/RUBRIC.md](RUBRIC.md):
 
 1. **Tier 1 (Deterministic):** Run `make lint` (`codespell`, `ruff`, `ty`) and `uv run pytest tests/unit`.
 2. **Tier 1.5 (Calibrated Probabilistic):** Run `eval_rubric.py` (`gemini-decision-2`, isolated `uv` environment) against [docs/RUBRIC.md](RUBRIC.md):

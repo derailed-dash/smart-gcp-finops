@@ -213,8 +213,9 @@ After Pass 1's stateless Tier 2 critic caught genuine pre-existing security and 
 ---
 
 ### Non-Blocking Advisory Notes for Phase 2 / Follow-Up
-- In [`tests/unit/test_multiagent.py`](../tests/unit/test_multiagent.py), `test_clean_history_chained_into_bypass_preserves_a2ui_payloads` sets `resp_ev.role = "user"`, so `before_agent_clean_history` CASE 1 (`callbacks.py:557`, which checks `role == "user"` without excluding `function_response` parts) returns early and bypasses CASE 3. Tighten CASE 1 in Phase 2 so real tool-response events with `role="user"` reach CASE 3.
-- Consider moving `before_tool_check_limit` into a `BasePlugin` on `App(plugins=[...])` so it also caps internal subagent tool loops (currently registered on `root_agent.before_tool_callback` only).
+- **Resolved in PR #27:** `before_agent_clean_history` CASE 1 now checks `not _has_function_responses(last_event)` so `role="user"` tool-response events reach CASE 3 (and `test_clean_history_chained_into_bypass_preserves_a2ui_payloads` asserts `len(events) == 1`).
+- **Resolved in PR #27:** `before_tool_check_limit` now runs globally via `DefensiveToolErrorPlugin.before_tool_callback` on `App(plugins=[...])`, exempts `finish_task`, and halts runaway subagents via `DefensiveToolErrorPlugin.before_model_callback`.
+- **Resolved in PR #27:** `before_agent_cache_lookup` clears stale `cached_agent_response` at turn start, `_get_cache_scope` fails closed on missing/`None` `allowed_projects`, and `before_agent_reset_tool_call_counter` preserves mid-turn counts.
 - Consider tightening `if not allowed_projects:` truthiness checks in `agent/finops_agent/app_utils/tools.py` (`get_today_top_services_and_usage`, `investigate_today_service_logs`) and renaming the `deleted-tf-generator-prd` fixture in `tests/unit/test_project_discovery.py`.
 - Re-run `make eval` after Phase 2's Gemini 4 + Interactions API migration (and/or against `gemini-3.8-flash` first) to compare directly against the `1/6` initial baseline.
 
@@ -224,4 +225,4 @@ After Pass 1's stateless Tier 2 critic caught genuine pre-existing security and 
 
 - Always inspect the installed ADK evaluator source before authoring `eval_config.json` or `*.evalset.json`; docs often gloss over exact-`args` equality in `TrajectoryEvaluator` and `cli_eval.py`'s `agent_module.agent.root_agent` requirement.
 - Per-case `TOOL_USE_QUALITY` rubrics must have unique `rubric_id` values across config and case scope or ADK raises `ValueError`.
-- In Phase 2, extend [`docs/RUBRIC.md`](RUBRIC.md) with `B8`–`B12` covering Gemini 4 / Helium models, `use_interactions_api=True`, `ThinkingLevel`, `ContextCacheConfig` removal, and `part.thought` filtering — then re-run `make eval` and compare against the baseline table above.
+- In Phase 2, extend [`docs/RUBRIC.md`](RUBRIC.md) with `B9`–`B13` covering Gemini 4 / Helium models, `use_interactions_api=True`, `ThinkingLevel`, `ContextCacheConfig` removal, and `part.thought` filtering — then re-run `make eval` and compare against the baseline table above.

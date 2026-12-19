@@ -215,3 +215,69 @@ async def test_defensive_tool_error_plugin_before_tool_enforces_limit_globally()
     assert isinstance(result, dict)
     assert "error" in result
     assert tool_context.state["last_tool_error"]["tool"] == "execute_cached_bigquery_sql"
+
+
+@pytest.mark.asyncio
+async def test_defensive_tool_error_plugin_before_model_halts_subagent_on_tool_error():
+    """Verify DefensiveToolErrorPlugin.before_model_callback halts subagents cleanly when last_tool_error is set."""
+    plugin = DefensiveToolErrorPlugin()
+    ctx = MagicMock(spec=CallbackContext)
+    ctx.agent_name = "billing_explorer"
+    ctx.state = {
+        "last_tool_error": {
+            "tool": "execute_cached_bigquery_sql",
+            "error": "Defensive stop: tool call count exceeded limit of 25 in a single turn.",
+        }
+    }
+
+    resp = await plugin.before_model_callback(callback_context=ctx, llm_request=MagicMock())
+    assert isinstance(resp, LlmResponse)
+    assert "Cost Analysis Execution Error" in resp.content.parts[0].text
+    assert "last_tool_error" not in ctx.state
+
+
+def test_before_tool_check_limit_exempts_finish_task():
+    """Verify finish_task is exempted from max_tool_calls_per_turn so subagents can terminate cleanly."""
+    from finops_agent.callbacks import before_tool_check_limit
+    from finops_agent.config import settings
+
+    tool = MagicMock(spec=BaseTool)
+    tool.name = "finish_task"
+    tool_context = MagicMock(spec=ToolContext)
+    tool_context.state = {"_turn_tool_call_count": settings.max_tool_calls_per_turn + 5}
+
+    assert before_tool_check_limit(tool, {"result": "done"}, tool_context) is None
+    assert "last_tool_error" not in tool_context.state
+
+
+@pytest.mark.asyncio
+async def test_before_agent_reset_tool_call_counter_preserves_count_mid_turn():
+    """Verify tool call counter resets on new user turns but is preserved across mid-turn tool responses."""
+    from finops_agent.callbacks import before_agent_reset_tool_call_counter
+    from google.genai import types
+
+    # Mid-turn subagent handback event (role="user" with function_response)
+    fr_ev = MagicMock()
+    fr_ev.role = "user"
+    fr_ev.content = types.Content(role="user", parts=[])
+    fr_ev.get_function_responses.return_value = [MagicMock(name="billing_explorer")]
+
+    ctx_mid = MagicMock(spec=CallbackContext)
+    ctx_mid.state = {"_turn_tool_call_count": 7}
+    ctx_mid.session = MagicMock(events=[fr_ev])
+
+    await before_agent_reset_tool_call_counter(ctx_mid)
+    assert ctx_mid.state["_turn_tool_call_count"] == 7
+
+    # Fresh user prompt event (no function_response)
+    user_ev = MagicMock()
+    user_ev.role = "user"
+    user_ev.content = types.Content(role="user", parts=[types.Part(text="New question")])
+    user_ev.get_function_responses.return_value = []
+
+    ctx_new = MagicMock(spec=CallbackContext)
+    ctx_new.state = {"_turn_tool_call_count": 7}
+    ctx_new.session = MagicMock(events=[user_ev])
+
+    await before_agent_reset_tool_call_counter(ctx_new)
+    assert ctx_new.state["_turn_tool_call_count"] == 0

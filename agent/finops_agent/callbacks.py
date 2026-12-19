@@ -45,15 +45,17 @@ def _get_cache_scope(ctx: CallbackContext) -> str | None:
     if not user_email:
         return None
     allowed_projects = ctx.state.get("allowed_projects")
-    if allowed_projects is not None and len(allowed_projects) == 0:
+    if not allowed_projects:
         return None
-    projects_key = ",".join(sorted(str(p) for p in (allowed_projects or [])))
+    projects_key = ",".join(sorted(str(p) for p in allowed_projects))
     return f"{user_email}|{projects_key}"
 
 
 async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs) -> None:
     """Uses a fast model to verify semantic query equivalence, skipping main agent execution on a match."""
     ctx = callback_context
+    # Always clear any prior turn's cached response so misses or auth-denied turns never replay stale state
+    ctx.state.pop("cached_agent_response", None)
 
     scope = _get_cache_scope(ctx)
     if scope is None:
@@ -171,6 +173,28 @@ class DefensiveToolErrorPlugin(BasePlugin):
 
     def __init__(self, name: str = "defensive_tool_error_plugin"):
         super().__init__(name)
+
+    async def before_model_callback(
+        self,
+        *,
+        callback_context: CallbackContext,
+        llm_request: LlmRequest,
+    ) -> LlmResponse | None:
+        if "last_tool_error" in callback_context.state:
+            error_info = callback_context.state.pop("last_tool_error")
+            logger.warning(
+                "DefensiveToolErrorPlugin halting agent '%s' after tool '%s' error.",
+                callback_context.agent_name or "Unknown",
+                error_info["tool"],
+            )
+            friendly_msg = (
+                f"❌ Cost Analysis Execution Error:\n"
+                f"The tool `{error_info['tool']}` encountered an issue: `{error_info['error']}`.\n\n"
+                f"Please modify your query or temporal filters and try again."
+            )
+            part = types.Part(text=friendly_msg)
+            return LlmResponse(content=types.Content(role="model", parts=[part]))
+        return None
 
     async def before_tool_callback(
         self,
@@ -481,7 +505,16 @@ async def after_agent_save_cache(
 
 
 async def before_agent_reset_tool_call_counter(callback_context: CallbackContext, **kwargs) -> None:
-    """Resets the tool call counter in session state at the start of each turn."""
+    """Resets the tool call counter in session state at the start of a new user turn."""
+    events = (
+        callback_context.session.events
+        if callback_context.session and hasattr(callback_context.session, "events")
+        else []
+    )
+    if events:
+        last_event = events[-1]
+        if getattr(last_event, "role", None) != "user" or _has_function_responses(last_event):
+            return
     callback_context.state["_turn_tool_call_count"] = 0
 
 
@@ -518,6 +551,8 @@ def before_tool_check_limit(
     raising, because ``before_tool_callback`` executes outside ADK's ``on_tool_error_callback``
     handler.
     """
+    if tool.name == "finish_task":
+        return None
     count = tool_context.state.get("_turn_tool_call_count", 0) + 1
     tool_context.state["_turn_tool_call_count"] = count
     logger.debug(

@@ -268,3 +268,56 @@ async def test_after_agent_save_cache_skips_error_responses():
     )
     await after_agent_save_cache(err_ctx)
     assert len(_AGENT_QUERY_CACHE) == 0
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_clears_stale_response_on_next_turn_miss():
+    """Verify a cached response from Turn 1 is cleared when Turn 2 misses the cache."""
+    save_ctx = _make_ctx(
+        "what is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="Turn 1 cached response",
+    )
+    await after_agent_save_cache(save_ctx)
+
+    # Simulate Turn 1 hit populating state
+    turn_ctx = _make_ctx(
+        "what is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
+    await before_agent_cache_lookup(turn_ctx)
+    assert turn_ctx.state.get("cached_agent_response") == "Turn 1 cached response"
+
+    # Simulate Turn 2 with a different query (miss) reusing the same session state
+    turn2_event = MagicMock(spec=Event)
+    turn2_event.role = "user"
+    turn2_event.content = Content(role="user", parts=[Part(text="scan zombie disks")])
+    turn_ctx.session.events.append(turn2_event)
+
+    mock_response = MagicMock()
+    mock_response.text = "NONE"
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_response
+
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(turn_ctx)
+
+    assert "cached_agent_response" not in turn_ctx.state
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_skips_none_allowed_projects():
+    """Verify caching fails closed when allowed_projects is absent/None in state."""
+    ctx = _make_ctx("hello", user_id="user-a@example.com", model_response="hi")
+    ctx.state = {"cached_agent_response": "stale"}
+
+    await after_agent_save_cache(ctx)
+    assert len(_AGENT_QUERY_CACHE) == 0
+
+    mock_client = MagicMock()
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(ctx)
+        mock_client.models.generate_content.assert_not_called()
+    assert "cached_agent_response" not in ctx.state
