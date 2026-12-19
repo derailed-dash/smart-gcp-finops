@@ -51,6 +51,8 @@ You will have additional skills available to you, but always check if the follow
 - docs/spec_multiagent_split.md - Technical specification for the multi-agent split phase
 - docs/DESIGN.md - Where we will capture the UI design
 - docs/testing.md - Where we will document test strategy, summary of tests, testing instructions, any manual testing processes
+- docs/RUBRIC.md - Permanent 3-tier verification rubric (`B1`–`B8`) for `tiered-rubric-loop`
+- docs/JOURNEY-RUBRIC-AND-EVALS.md - Journey log, ADK eval gotchas, verification receipts, and baseline eval scores
 - docs/blog.md - A blog post document we will build along the way
 - /deployment/README.md - Deployment and CI/CD documentation
 

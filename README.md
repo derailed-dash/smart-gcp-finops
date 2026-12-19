@@ -75,7 +75,9 @@ smart-gcp-finops/
 ├── docs/                 # Project documentation
 │   ├── images/                # Diagrams and architectural visual assets
 │   ├── DESIGN.md              # Visual identity, components, and UI design
+│   ├── JOURNEY-RUBRIC-AND-EVALS.md # Journey log and baseline eval scores
 │   ├── PRODUCT.md             # Product requirements, specifications, and success metrics
+│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B8)
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
 │   ├── authentication-and-costs.md # Authentication model (Vertex AI vs API key) and cost drivers
 │   └── testing.md             # Testing strategy and verification instructions
@@ -105,8 +107,7 @@ smart-gcp-finops/
 > [!IMPORTANT]
 > **This repository maintains two separate `pyproject.toml` files:**
 *   **Root [pyproject.toml](./pyproject.toml)**: Governs the BFF (Backend-for-Frontend) container, serving FastAPI, Uvicorn, and client SDKs on Cloud Run.
-*   **Agent [agent/pyproject.toml](./agent/pyproject.toml)**: Governs the standalone ADK (Agent Development Kit) agent environment deployed to the managed Vertex AI Agent Runtime.
-> *   **Agent [agent/pyproject.toml](file:///home/dazbo/localdev/smart-gcp-finops/agent/pyproject.toml)**: Governs the standalone ADK (Agent Development Kit) agent environment deployed to the managed Vertex AI Agent Runtime.
+*   **Agent [agent/pyproject.toml](./agent/pyproject.toml)**: Governs the standalone ADK (Agent Development Kit) agent environment deployed to the managed Agent Runtime.
 >
 > **Developers must maintain and synchronise both files** when adding or updating shared dependencies (such as `google-adk`, `google-genai`, or `google-cloud-asset`). After modifying either `pyproject.toml`, run `uv lock` in the project root to update the workspace-wide `uv.lock` file.
 
@@ -136,7 +137,8 @@ make install && make playground
 | `make run-frontend`  | Launch the Vite Dev Server for the React UI                       |
 | `make lint`          | Run backend code quality checks (`ruff`, `codespell`, `ty`)       |
 | `make test-ui`       | Run frontend compiler and lint checks (TypeScript, ESLint)        |
-| `make test`          | Run unit and integration tests (`pytest`)                         |
+| `make test`          | Run unit tests (`pytest tests/unit`)                              |
+| `make eval`          | Run FinOps ADK evaluations (`finops_scenarios.evalset.json` via `tests/eval/finops_eval_agent`; see [docs/RUBRIC.md](docs/RUBRIC.md) for the 3-tier rubric) |
 | `make build`         | Shortcut to build the unified production container image locally    |
 | `make docker-build`  | Build the unified production container image (React + FastAPI) locally |
 | `make docker-run`    | Run the built container locally (runs agent locally by default; set `DOCKER_AGENT_RUNTIME_ID` to proxy) |

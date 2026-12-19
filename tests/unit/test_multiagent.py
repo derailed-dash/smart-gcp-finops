@@ -224,3 +224,141 @@ def test_blackboard_dynamic_key_lookups():
         assert get_session_value(key, mock_context) is None
         set_session_value(key, value, mock_context)
         assert get_session_value(key, mock_context) == value
+
+
+@pytest.mark.asyncio
+async def test_before_model_bypass_preserves_single_and_multiple_a2ui_payloads():
+    """Verify Scenario A and Scenario B passthrough preserve all subagent json+a2ui blocks verbatim."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    billing_block = (
+        'Spend summary.\n```json+a2ui\n{"type": "dashboard", "data": {"mtdSpend": 42.5}}\n```'
+    )
+    infra_block = 'Zombie summary.\n```json+a2ui\n{"type": "recommendations", "data": []}\n```'
+
+    # Scenario A: consolidated subagent results inside user event parts
+    ev_a = MagicMock()
+    ev_a.role = "user"
+    ev_a.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=f"[Context: Subagent 'billing_explorer' returned result:\n{billing_block}]"
+            ),
+            types.Part(
+                text=f"[Context: Subagent 'infrastructure_auditor' returned result:\n{infra_block}]"
+            ),
+        ],
+    )
+    ctx_a = MagicMock(spec=CallbackContext)
+    ctx_a.agent_name = "root_agent"
+    ctx_a.user_id = "test-user@example.com"
+    ctx_a.state = {"allowed_projects": ["proj-1"]}
+    ctx_a.session = MagicMock(events=[ev_a])
+
+    resp_a = await before_model_bypass(ctx_a)
+    assert isinstance(resp_a, LlmResponse)
+    text_a = resp_a.content.parts[0].text
+    assert billing_block in text_a
+    assert infra_block in text_a
+
+    # Scenario B: multiple subagent function_response entries in the last event
+    fr_billing = MagicMock()
+    fr_billing.name = "billing_explorer"
+    fr_billing.response = {"task_result": billing_block}
+    fr_infra = MagicMock()
+    fr_infra.name = "infrastructure_auditor"
+    fr_infra.response = {"output": infra_block}
+
+    ev_b = MagicMock()
+    ev_b.role = "user"
+    ev_b.content = types.Content(role="user", parts=[])
+    ev_b.get_function_responses.return_value = [fr_billing, fr_infra]
+
+    ctx_b = MagicMock(spec=CallbackContext)
+    ctx_b.agent_name = "root_agent"
+    ctx_b.user_id = "test-user@example.com"
+    ctx_b.state = {"allowed_projects": ["proj-1"]}
+    ctx_b.session = MagicMock(events=[ev_b])
+
+    resp_b = await before_model_bypass(ctx_b)
+    assert isinstance(resp_b, LlmResponse)
+    text_b = resp_b.content.parts[0].text
+    assert billing_block in text_b
+    assert infra_block in text_b
+
+
+@pytest.mark.asyncio
+async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
+    """Verify before_agent_clean_history -> before_model_bypass preserves single and multi-subagent json+a2ui blocks."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import before_agent_clean_history, before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    billing_block = (
+        'Spend summary.\n```json+a2ui\n{"type": "dashboard", "data": {"mtdSpend": 42.5}}\n```'
+    )
+    infra_block = 'Zombie summary.\n```json+a2ui\n{"type": "recommendations", "data": []}\n```'
+
+    def _run_chain(subagent_responses: list[tuple[str, dict[str, str]]]) -> str:
+        user_ev = MagicMock()
+        user_ev.author = "user"
+        user_ev.role = "user"
+        user_ev.content = types.Content(
+            role="user", parts=[types.Part(text="Run a full FinOps audit.")]
+        )
+        user_ev.get_function_calls.return_value = []
+        user_ev.get_function_responses.return_value = []
+
+        frs = []
+        for name, payload in subagent_responses:
+            fr = MagicMock()
+            fr.name = name
+            fr.response = payload
+            frs.append(fr)
+
+        resp_ev = MagicMock()
+        resp_ev.author = "user"
+        resp_ev.role = "user"
+        resp_ev.content = types.Content(role="user", parts=[])
+        resp_ev.get_function_calls.return_value = []
+        resp_ev.get_function_responses.return_value = frs
+
+        ctx = MagicMock(spec=CallbackContext)
+        ctx.agent_name = "root_agent"
+        ctx.user_id = "test-user@example.com"
+        ctx.state = {"allowed_projects": ["proj-1"]}
+        ctx.session = MagicMock(id="sess-chain", events=[user_ev, resp_ev])
+
+        return ctx
+
+    # Single subagent turn — CASE 3 must consolidate resp_ev into user_ev (1 event remaining)
+    ctx_single = _run_chain([("billing_explorer", {"result": billing_block})])
+    await before_agent_clean_history(ctx_single)
+    assert len(ctx_single.session.events) == 1
+    resp_single = await before_model_bypass(ctx_single)
+    assert isinstance(resp_single, LlmResponse)
+    assert billing_block in resp_single.content.parts[0].text
+
+    # Multi-subagent turn (including 'output' key fallback)
+    ctx_multi = _run_chain(
+        [
+            ("billing_explorer", {"task_result": billing_block}),
+            ("infrastructure_auditor", {"output": infra_block}),
+        ]
+    )
+    await before_agent_clean_history(ctx_multi)
+    assert len(ctx_multi.session.events) == 1
+    resp_multi = await before_model_bypass(ctx_multi)
+    assert isinstance(resp_multi, LlmResponse)
+    text_multi = resp_multi.content.parts[0].text
+    assert billing_block in text_multi
+    assert infra_block in text_multi

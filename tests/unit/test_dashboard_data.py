@@ -11,14 +11,14 @@ from finops_agent.app_utils.dashboard_data import (
 def test_classify_project():
     assert classify_project("my-project-dev") == "dev"
     assert classify_project("scratch-12345") == "dev"
-    assert classify_project("finops-admin-dev") == "dev"
-    assert classify_project("vpc-host-npd-dzb1") == "dev"
+    assert classify_project("test-project-dev") == "dev"
+    assert classify_project("vpc-host-npd-01") == "dev"
 
     assert classify_project("my-project-staging") == "staging"
     assert classify_project("stg-database") == "staging"
 
     assert classify_project("my-project-prod") == "prod"
-    assert classify_project("dazbo-portfolio") == "prod"
+    assert classify_project("test-project-prod") == "prod"
 
 
 def test_estimate_zombie_cost():
@@ -71,7 +71,7 @@ def test_get_actual_dashboard_metrics(mock_default, mock_bq_client_class, mock_l
 
     # Setup explorer query mock results
     mock_exp_row_1 = MagicMock()
-    mock_exp_row_1.project_id = "dazbo-portfolio"
+    mock_exp_row_1.project_id = "test-project-prod"
     mock_exp_row_1.service_description = "Compute Engine"
     mock_exp_row_1.billing_month = datetime.now().strftime("%Y-%m")
     mock_exp_row_1.monthly_cost = 600.0
@@ -121,7 +121,7 @@ def test_get_actual_dashboard_metrics(mock_default, mock_bq_client_class, mock_l
     assert metrics["zombies"][0]["name"] == "disk-1"
     assert metrics["zombies"][0]["cost"] == 20.0
     assert len(metrics["explorer"]) == 1
-    assert metrics["explorer"][0]["project"] == "dazbo-portfolio"
+    assert metrics["explorer"][0]["project"] == "test-project-prod"
     assert metrics["explorer"][0]["cost"] == 600.0
 
     # Verify the telemetry-based forecast linear projection

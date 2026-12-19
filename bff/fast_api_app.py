@@ -101,7 +101,8 @@ AGENT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 class AppState:
     """Encapsulates persistent, lazy-initialised application state."""
 
-    remote_session_id = None
+    MAX_REMOTE_SESSIONS: ClassVar[int] = 1000
+    remote_sessions: ClassVar[dict[str, str]] = {}
     _remote_session_lock: ClassVar[asyncio.Lock | None] = None
 
     @classmethod
@@ -111,9 +112,22 @@ class AppState:
             cls._remote_session_lock = asyncio.Lock()
         return cls._remote_session_lock
 
+    @classmethod
+    def set_remote_session(cls, user_email: str, session_id: str) -> None:
+        """Stores a user's remote session ID in bounded LRU-like insertion order."""
+        cls.remote_sessions.pop(user_email, None)
+        cls.remote_sessions[user_email] = session_id
+        while len(cls.remote_sessions) > cls.MAX_REMOTE_SESSIONS:
+            oldest_user = next(iter(cls.remote_sessions))
+            cls.remote_sessions.pop(oldest_user, None)
+
 
 def _get_user_email(request: Request) -> str:
-    """Extracts the authenticated user email from IAP headers, falling back to local settings."""
+    """Extracts the authenticated user email from IAP headers.
+
+    Falls back to ``settings.local_developer_email`` strictly in local dev mode
+    (when neither ``K_SERVICE`` nor ``AGENT_RUNTIME_ID`` is set).
+    """
     user_email = request.headers.get("X-Goog-Authenticated-User-Email", "")
     match user_email.split(":", 1):
         case ["accounts.google.com", email]:
@@ -123,6 +137,8 @@ def _get_user_email(request: Request) -> str:
         case [email] if email:
             return email
         case _:
+            if os.getenv("K_SERVICE") or os.getenv("AGENT_RUNTIME_ID"):
+                return ""
             from finops_agent.config import settings
 
             return settings.local_developer_email
@@ -246,8 +262,11 @@ def get_dashboard(
     """Returns actual real-time executive dashboard metrics from BQ and CAI."""
     from finops_agent.app_utils.dashboard_data import get_actual_dashboard_metrics
 
+    user_email = _get_user_email(request)
+    if not user_email:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
     try:
-        user_email = _get_user_email(request)
         allowed_projects = get_user_accessible_projects(user_email)
         return get_actual_dashboard_metrics(
             allowed_projects=allowed_projects,
@@ -316,6 +335,8 @@ async def chat_stream(request: Request):
     message = body.get("message", "")
 
     user_email = _get_user_email(request)
+    if not user_email:
+        raise HTTPException(status_code=401, detail="Authentication required.")
     allowed_projects = get_user_accessible_projects(user_email)
     ALLOWED_PROJECTS_VAR.set(allowed_projects)
 
@@ -383,27 +404,29 @@ async def chat_stream(request: Request):
                 agent_engine = client.agent_engines.get(name=agent_runtime_id)
 
                 async with AppState.get_remote_session_lock():
-                    if AppState.remote_session_id is None:
+                    remote_session_id = AppState.remote_sessions.get(user_email)
+                    if remote_session_id is None:
                         logger.debug("Creating new remote session for user %s", user_email)
                         session_obj = await agent_engine.async_create_session(user_id=user_email)
-                        AppState.remote_session_id = (
+                        remote_session_id = (
                             session_obj.get("id")
                             if isinstance(session_obj, dict)
                             else getattr(session_obj, "id", None)
                         )
-                        if not AppState.remote_session_id:
-                            AppState.remote_session_id = str(session_obj)
-                        logger.debug("Created remote session ID: %s", AppState.remote_session_id)
+                        if not remote_session_id:
+                            remote_session_id = str(session_obj)
+                        AppState.set_remote_session(user_email, remote_session_id)
+                        logger.debug("Created remote session ID: %s", remote_session_id)
 
                 logger.debug(
                     "Starting remote query execution with session ID: %s",
-                    AppState.remote_session_id,
+                    remote_session_id,
                 )
                 try:
                     async for event_dict in agent_engine.async_stream_query(
                         message=augmented_message,
                         user_id=user_email,
-                        session_id=AppState.remote_session_id,
+                        session_id=remote_session_id,
                         run_config={"streaming_mode": None},
                     ):
                         logger.debug("Received remote event payload: %s", event_dict)
@@ -414,9 +437,9 @@ async def chat_stream(request: Request):
                         "Remote session not found/expired. Resetting session and retrying."
                     )
                     async with AppState.get_remote_session_lock():
-                        AppState.remote_session_id = None
+                        AppState.remote_sessions.pop(user_email, None)
                     async for event_dict in agent_engine.async_stream_query(
-                        message=message,
+                        message=augmented_message,
                         user_id=user_email,
                         run_config={"streaming_mode": None},
                     ):

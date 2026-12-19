@@ -377,6 +377,39 @@ def test_agent_with_mocked_bigquery(mocker):
     # ... rest of the test
 ```
 
+## FinOps ADK Evaluations & 3-Tier Rubric Verification
+
+### 3-Tier Rubric (`tiered-rubric-loop`)
+
+FinSavant defines permanent binary verification assertions (`B1`–`B8`) in [docs/RUBRIC.md](RUBRIC.md):
+
+1. **Tier 1 (Deterministic):** Run `make lint` (`codespell`, `ruff`, `ty`) and `uv run pytest tests/unit`.
+2. **Tier 1.5 (Calibrated Probabilistic):** Run `eval_rubric.py` (`gemini-decision-2`, isolated `uv` environment) against [docs/RUBRIC.md](RUBRIC.md):
+   ```bash
+   # Offline dry-run inside sandbox
+   uv run --offline ~/.gemini/config/skills/tiered-rubric-loop/scripts/eval_rubric.py \
+     --spec docs/RUBRIC.md --dry-run --json
+
+   # Live screening against main (requires GEMINI_API_KEY or GOOGLE_API_KEY)
+   uv run ~/.gemini/config/skills/tiered-rubric-loop/scripts/eval_rubric.py \
+     --spec docs/RUBRIC.md --base main --json
+   ```
+3. **Tier 2 (Stateless Semantic Critic):** Fresh, read-only reviewer subagent verifying `[arch]` assertions and any Tier 1.5 grey-zone escalations.
+
+### ADK FinOps Scenario Evaluations
+
+The default evaluation suite lives at [tests/eval/evalsets/finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) and is configured in [tests/eval/eval_config.json](../tests/eval/eval_config.json) using `rubric_based_tool_use_quality_v1` and `rubric_based_final_response_quality_v1` (judge model: `gemini-helium`).
+
+```bash
+# Run the full FinOps evalset with detailed per-case output
+make eval
+
+# Run a single case
+make eval EVALSET=tests/eval/evalsets/finops_scenarios.evalset.json:spend_30d_and_forecast
+```
+
+`make eval` invokes `adk eval` via the eval-only shim [tests/eval/finops_eval_agent/__init__.py](../tests/eval/finops_eval_agent/__init__.py) so production `agent/finops_agent/__init__.py` remains unchanged. All cases use `"user_id": "test_user"`, which [project_discovery.py](../agent/finops_agent/app_utils/project_discovery.py) maps to `LOCAL_DEVELOPER_EMAIL` from `.env`.
+
 ## Continuous Integration (CI)
 
 Tests are automatically executed on every pull request and push to the `main` branch via **GitHub Actions**. Refer to `.github/workflows/pr_checks.yaml` for the pipeline configuration.

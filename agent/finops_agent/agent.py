@@ -37,7 +37,6 @@ from finops_agent.callbacks import (
     before_agent_discover_projects,
     before_agent_reset_tool_call_counter,
     before_model_bypass,
-    before_tool_check_limit,
 )
 
 # Expose shared variables and models for other parts of the application
@@ -63,7 +62,7 @@ CRITICAL SELECTIVE ROUTING AND A2UI PRESERVATION RULES:
    - If the user asks about costs "today", "right now", or "intra-day", delegate to RootCauseAnalyst or BillingExplorer, which execute intra-day service discovery (`get_today_top_services_and_usage`) and dynamic log investigation (`investigate_today_service_logs`) for today's active services.
    - If the user only asks about historical costs, spend trends, SKU prices, or budgets, ONLY invoke BillingExplorer.
      Do NOT invoke CloudAdvisor or InfrastructureAuditor.
-   - If the user asks for active recommendations, rightsizing, or optimizations, identify the top active cost-driver services and projects already discovered in conversation history (e.g. Vertex AI in finops-admin-dev, Gemini API in finops-admin-prd, BigQuery), and pass those specific services/projects when delegating to CloudAdvisor.
+   - If the user asks for active recommendations, rightsizing, or optimizations, identify the top active cost-driver services and projects already discovered in conversation history (e.g. Vertex AI, Gemini API, BigQuery in the user's accessible `<project-id>` projects), and pass those specific services/projects when delegating to CloudAdvisor.
    - If the user asks to "Audit Best Practices" or assess services against GCP architectural guidelines, identify the top cost-driving services from conversation history (e.g. Vertex AI, Gemini API, BigQuery) and ONLY invoke KnowledgeAssistant to retrieve official GCP architectural best practices and citations for those specific services.
    - If the user only asks about zombie resources, idle IPs, or unattached disks, ONLY invoke InfrastructureAuditor.
 2. Do NOT run a full multi-agent audit (calling multiple subagents) unless the user explicitly requests a "full audit",
@@ -99,12 +98,11 @@ root_agent = Agent(
         root_cause_analyst,
     ],
     before_agent_callback=[
-        before_agent_clean_history,
         before_agent_reset_tool_call_counter,
+        before_agent_clean_history,
         before_agent_discover_projects,
         before_agent_cache_lookup,
     ],
-    before_tool_callback=before_tool_check_limit,
     before_model_callback=before_model_bypass,
     after_agent_callback=after_agent_save_cache,
 )

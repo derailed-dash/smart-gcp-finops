@@ -122,7 +122,7 @@ def test_execute_cached_bigquery_sql_dynamic_resolution(
     mock_get_projects.return_value = {"allowed-project-1"}
 
     mock_context = MagicMock()
-    mock_context.user_id = "user@dazbo.co.uk"
+    mock_context.user_id = "user@example.com"
     mock_context.state = {}
 
     mock_bq_client.query.return_value.result.return_value = []
@@ -130,7 +130,7 @@ def test_execute_cached_bigquery_sql_dynamic_resolution(
 
     execute_cached_bigquery_sql(sql, mock_context)
 
-    mock_get_projects.assert_called_once_with("user@dazbo.co.uk")
+    mock_get_projects.assert_called_once_with("user@example.com")
     called_sql = mock_bq_client.query.call_args[0][0]
     assert "project.id IN ('allowed-project-1')" in called_sql
 
