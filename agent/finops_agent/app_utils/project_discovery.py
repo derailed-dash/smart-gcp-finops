@@ -219,10 +219,16 @@ class ProjectDiscoveryManager:
             org_projects = get_projects_in_org(settings.google_cloud_organization)
             projects.update(org_projects)
 
-        # Filter out DELETED / DELETE_REQUESTED projects using Cloud Resource Manager (with pagination)
+        # Filter out DELETED / DELETE_REQUESTED projects by unioning:
+        # 1. Org-wide ACTIVE projects via Cloud Asset Inventory (uses Org-level roles/cloudasset.viewer,
+        #    so service accounts without Org-level roles/browser do not silently drop accessible projects), and
+        # 2. Cloud Resource Manager projects.list (covers standalone/orgless projects).
+        active_project_ids: set[str] = set()
+        if settings.google_cloud_organization:
+            active_project_ids.update(get_projects_in_org(settings.google_cloud_organization))
+
         try:
             crm_service = get_service("cloudresourcemanager", "v1")
-            active_project_ids = set()
             active_req = crm_service.projects().list(filter="lifecycleState:ACTIVE")
             max_pages = 100
             page_count = 0
@@ -240,14 +246,15 @@ class ProjectDiscoveryManager:
                 if next_req is active_req:
                     break
                 active_req = next_req
-            if active_project_ids:
-                projects = {p for p in projects if p in active_project_ids}
-                logger.info(
-                    "Filtered user accessible projects down to %d ACTIVE projects.",
-                    len(projects),
-                )
         except Exception as filter_ex:
             logger.warning(f"Could not filter active projects via Resource Manager: {filter_ex}")
+
+        if active_project_ids:
+            projects = {p for p in projects if p in active_project_ids}
+            logger.info(
+                "Filtered user accessible projects down to %d ACTIVE projects.",
+                len(projects),
+            )
 
         # Update cache
         with self.cache_lock:
@@ -346,7 +353,9 @@ def get_projects_in_org(org_id: str) -> set[str]:
             scope,
             asset_types,
         )
-        request = service.v1().searchAllResources(scope=scope, assetTypes=asset_types)
+        request = service.v1().searchAllResources(
+            scope=scope, assetTypes=asset_types, query="state:ACTIVE"
+        )
         max_pages = 100
         page_count = 0
 
@@ -359,6 +368,8 @@ def get_projects_in_org(org_id: str) -> set[str]:
                 "searchAllResources returned %d resource items.", len(response.get("results", []))
             )
             for asset in response.get("results", []):
+                if asset.get("state") not in (None, "ACTIVE"):
+                    continue
                 name = asset.get("name", "")
                 if "/projects/" in name:
                     project_id = name.split("/projects/")[-1].split("/")[0]

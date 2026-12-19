@@ -19,7 +19,7 @@ import re
 import statistics
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from google.auth import default
 from google.cloud import bigquery
@@ -41,6 +41,10 @@ def execute_dashboard_query(client: bigquery.Client, sql: str) -> list:
     normalised_sql = re.sub(r"\s+", " ", sql).strip()
 
     with _DASHBOARD_CACHE_LOCK:
+        expired_keys = [k for k, (expiry, _) in _DASHBOARD_QUERY_CACHE.items() if now > expiry]
+        for ek in expired_keys:
+            del _DASHBOARD_QUERY_CACHE[ek]
+
         if normalised_sql in _DASHBOARD_QUERY_CACHE:
             expiry, result = _DASHBOARD_QUERY_CACHE[normalised_sql]
             if now <= expiry:
@@ -52,7 +56,7 @@ def execute_dashboard_query(client: bigquery.Client, sql: str) -> list:
     result = list(job.result())
 
     with _DASHBOARD_CACHE_LOCK:
-        _DASHBOARD_QUERY_CACHE[normalised_sql] = (now + DASHBOARD_CACHE_TTL, result)
+        _DASHBOARD_QUERY_CACHE[normalised_sql] = (time.time() + DASHBOARD_CACHE_TTL, result)
 
     return result
 
@@ -126,7 +130,7 @@ def get_actual_dashboard_metrics(
     # 0. Setup access control project filter
     project_filter = ""
     if allowed_projects is not None:
-        sanitized_projects = [p for p in allowed_projects if re.match(r"^[a-z0-9\-]+$", p)]
+        sanitized_projects = sorted(p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p))
         if not sanitized_projects:
             project_filter = "AND 1=0"
         else:
@@ -150,7 +154,7 @@ def get_actual_dashboard_metrics(
         logger.error(f"Error querying dynamic currency: {e}")
 
     # Construct SQL Queries
-    now = datetime.now()
+    now = datetime.now(UTC)
     current_year_month = now.strftime("%Y-%m")
 
     month_query = f"""
@@ -269,24 +273,26 @@ def get_actual_dashboard_metrics(
             sorted_services = sorted(service_totals.items(), key=lambda x: x[1], reverse=True)
             top_n_services = [name for name, total in sorted_services[:3] if total > 0]
 
-            daily_map = {}
+            daily_map: dict[str, dict[str, float]] = {}
+            display_dates: dict[str, str] = {}
             for row in daily_results:
-                d_str = (
-                    row.usage_date.strftime("%m/%d")
-                    if hasattr(row.usage_date, "strftime")
-                    else str(row.usage_date)
-                )
+                if hasattr(row.usage_date, "strftime"):
+                    sort_key = row.usage_date.strftime("%Y-%m-%d")
+                    display_dates[sort_key] = row.usage_date.strftime("%m/%d")
+                else:
+                    sort_key = str(row.usage_date)
+                    display_dates[sort_key] = sort_key
                 srv = row.service_description or "Unknown Service"
                 cost = float(row.daily_cost)
 
-                if d_str not in daily_map:
-                    daily_map[d_str] = {}
-                daily_map[d_str][srv] = daily_map[d_str].get(srv, 0.0) + cost
+                if sort_key not in daily_map:
+                    daily_map[sort_key] = {}
+                daily_map[sort_key][srv] = daily_map[sort_key].get(srv, 0.0) + cost
 
             sorted_dates = sorted(daily_map.keys())
-            for d_str in sorted_dates:
-                day_costs = daily_map[d_str]
-                row_dict = {"date": d_str}
+            for sort_key in sorted_dates:
+                day_costs = daily_map[sort_key]
+                row_dict = {"date": display_dates[sort_key]}
 
                 other_sum = 0.0
                 for srv, cost in day_costs.items():
@@ -301,7 +307,7 @@ def get_actual_dashboard_metrics(
 
                 if other_sum > 0:
                     row_dict["Other"] = round(other_sum, 2)
-                elif "Other" in top_services or len(sorted_services) > 3:
+                elif len(sorted_services) > 3:
                     row_dict["Other"] = 0.0
 
                 recent_spikes.append(row_dict)
@@ -355,7 +361,9 @@ def get_actual_dashboard_metrics(
                         "name": name,
                         "type": "Persistent Disk",
                         "project": proj,
-                        "size": (item.get("additionalAttributes") or {}).get("size", "Unknown Size"),
+                        "size": (item.get("additionalAttributes") or {}).get(
+                            "size", "Unknown Size"
+                        ),
                         "cost": cost,
                         "status": "UNATTACHED",
                     }

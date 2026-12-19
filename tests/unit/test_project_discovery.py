@@ -3,6 +3,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 from finops_agent.app_utils.cai_utils import clear_services_cache
 from finops_agent.app_utils.project_discovery import (
+    _ORG_PROJECTS_CACHE,
     _USER_PROJECTS_CACHE,
     get_projects_in_org,
     list_billing_projects,
@@ -12,8 +13,10 @@ from finops_agent.app_utils.project_discovery import (
 @pytest.fixture(autouse=True)
 def setup_teardown():
     clear_services_cache()
+    _ORG_PROJECTS_CACHE.clear()
     yield
     clear_services_cache()
+    _ORG_PROJECTS_CACHE.clear()
 
 
 @patch("googleapiclient.discovery.build")
@@ -266,3 +269,127 @@ def test_get_user_accessible_projects_includes_orgless_and_filters_deleted(
     assert "deleted-tf-generator-prd" not in projects
     assert projects == {"active-org-project", "active-orgless-project"}
 
+
+@patch("googleapiclient.discovery.build")
+def test_get_projects_in_org_filters_non_active_state(mock_build):
+    """Verify get_projects_in_org requests state:ACTIVE and excludes DELETE_REQUESTED entries."""
+    mock_service = MagicMock()
+    mock_build.return_value = mock_service
+
+    mock_search_request = mock_service.v1().searchAllResources()
+    mock_search_request.execute.return_value = {
+        "results": [
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/active-proj",
+                "state": "ACTIVE",
+            },
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/omitted-state-proj",
+            },
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/deleting-proj",
+                "state": "DELETE_REQUESTED",
+            },
+        ]
+    }
+    mock_service.v1().searchAllResources_next.return_value = None
+
+    projects = get_projects_in_org("123456789")
+
+    assert projects == {"active-proj", "omitted-state-proj"}
+    mock_service.v1().searchAllResources.assert_called_with(
+        scope="organizations/123456789",
+        assetTypes=["cloudresourcemanager.googleapis.com/Project"],
+        query="state:ACTIVE",
+    )
+
+
+@patch("finops_agent.app_utils.project_discovery._get_asset_v1_client")
+@patch("finops_agent.app_utils.project_discovery.list_billing_projects")
+@patch("finops_agent.app_utils.project_discovery.get_service")
+@patch("finops_agent.app_utils.project_discovery.settings")
+def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_subset(
+    mock_settings, mock_get_service, mock_list_billing, mock_get_asset_client
+):
+    """Simulates Prod SA: CRM projects.list only returns a subset, while CAI sees all active org projects."""
+    from finops_agent.app_utils.project_discovery import (
+        _USER_PROJECTS_CACHE,
+        get_user_accessible_projects,
+    )
+
+    mock_asset_inst = MagicMock()
+    mock_asset_inst.search_all_iam_policies.side_effect = Exception("Asset API forbidden")
+    mock_get_asset_client.return_value = mock_asset_inst
+
+    _USER_PROJECTS_CACHE.clear()
+    mock_settings.google_cloud_organization = "123456789"
+    mock_settings.google_cloud_billing_account = "012345-ABCDEF-012345"
+
+    mock_list_billing.return_value = ["scratch-dev-428715", "finops-admin-prd"]
+
+    mock_asset_service = MagicMock()
+    mock_crm_service = MagicMock()
+
+    def get_service_side_effect(name, version):
+        if name == "cloudasset":
+            return mock_asset_service
+        return mock_crm_service
+
+    mock_get_service.side_effect = get_service_side_effect
+
+    # CAI searchAllIamPolicies discovers org projects + deleted project
+    mock_asset_service.v1().searchAllIamPolicies().execute.return_value = {
+        "results": [
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-ai-project"},
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-cloudrun-project"},
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/finops-admin-prd"},
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/deleted-org-project"},
+        ]
+    }
+    mock_asset_service.v1().searchAllIamPolicies_next.return_value = None
+
+    # CAI searchAllResources confirms active org projects (excluding deleted-org-project)
+    mock_asset_service.v1().searchAllResources().execute.return_value = {
+        "results": [
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/org-ai-project",
+                "state": "ACTIVE",
+            },
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/org-cloudrun-project",
+                "state": "ACTIVE",
+            },
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/finops-admin-prd",
+                "state": "ACTIVE",
+            },
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/deleted-org-project",
+                "state": "DELETE_REQUESTED",
+            },
+        ]
+    }
+    mock_asset_service.v1().searchAllResources_next.return_value = None
+
+    # CRM projects.list (as Prod SA) only sees finops-admin-prd and orgless scratch-dev-428715
+    mock_crm_service.projects().list().execute.return_value = {
+        "projects": [
+            {"projectId": "finops-admin-prd", "lifecycleState": "ACTIVE"},
+            {"projectId": "scratch-dev-428715", "lifecycleState": "ACTIVE"},
+        ]
+    }
+    mock_crm_service.projects().list_next.return_value = None
+
+    mock_crm_service.projects().getIamPolicy().execute.return_value = {
+        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@example.com"]}]
+    }
+
+    projects = get_user_accessible_projects("test-user@example.com")
+
+    assert projects == {
+        "org-ai-project",
+        "org-cloudrun-project",
+        "finops-admin-prd",
+        "scratch-dev-428715",
+    }
+    assert "deleted-org-project" not in projects
