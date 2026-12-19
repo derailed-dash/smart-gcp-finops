@@ -71,13 +71,17 @@ class ProjectDiscoveryManager:
 
         now = time.time()
 
-        # Read from cache if valid
+        # Read from cache if valid (and sweep expired entries)
         with self.cache_lock:
+            expired_users = [
+                k for k, (expiry, _) in self.user_projects_cache.items() if now > expiry
+            ]
+            for ek in expired_users:
+                del self.user_projects_cache[ek]
             if user_email in self.user_projects_cache:
-                expiry, cached_projects = self.user_projects_cache[user_email]
-                if now <= expiry:
-                    logger.debug("Cache hit for user accessible projects: %s", user_email)
-                    return cached_projects
+                _, cached_projects = self.user_projects_cache[user_email]
+                logger.debug("Cache hit for user accessible projects: %s", user_email)
+                return cached_projects
 
         logger.debug(
             "Cache miss for user accessible projects: %s. Performing lookup...", user_email
@@ -126,7 +130,18 @@ class ProjectDiscoveryManager:
                     "Falling back to project-level check."
                 )
 
-        # Scenario B: Always merge billing-linked projects for which user has IAM permissions
+        # If the user has top-level organization/folder access, resolve org projects once before
+        # Scenario B so we skip redundant per-project IAM RPCs and avoid retrying CAI twice on failure.
+        org_active: set[str] | None = None
+        org_active_lookup_failed = False
+        if has_top_level_access and settings.google_cloud_organization:
+            org_active = _fetch_projects_in_org(settings.google_cloud_organization)
+            if org_active is None:
+                org_active_lookup_failed = True
+            else:
+                projects.update(org_active)
+
+        # Scenario B: Merge billing-linked projects not already discovered in Scenario A
         if settings.google_cloud_billing_account:
             try:
                 billing_account = f"billingAccounts/{settings.google_cloud_billing_account}"
@@ -135,7 +150,8 @@ class ProjectDiscoveryManager:
                 logger.warning(f"Failed to query billing-linked projects: {be}")
                 all_billing_projects = []
 
-            if all_billing_projects:
+            remaining_billing_projects = [p for p in all_billing_projects if p not in projects]
+            if remaining_billing_projects:
                 try:
                     asset_client = _get_asset_v1_client()
                 except Exception as asset_err:
@@ -210,19 +226,28 @@ class ProjectDiscoveryManager:
                 from concurrent.futures import ThreadPoolExecutor
 
                 with ThreadPoolExecutor(max_workers=10) as executor:
-                    for pid in executor.map(check_single_project_access, all_billing_projects):
+                    for pid in executor.map(
+                        check_single_project_access, remaining_billing_projects
+                    ):
                         if pid:
                             projects.add(pid)
 
-        # If the user has top-level organization/folder access, they have access to all org projects
-        if has_top_level_access and settings.google_cloud_organization:
-            org_projects = get_projects_in_org(settings.google_cloud_organization)
-            projects.update(org_projects)
+        # Filter out DELETED / DELETE_REQUESTED projects by unioning:
+        # 1. Org-wide ACTIVE projects via Cloud Asset Inventory (uses Org-level roles/cloudasset.viewer,
+        #    so service accounts without Org-level roles/browser do not silently drop accessible projects), and
+        # 2. Cloud Resource Manager projects.list (covers standalone/orgless projects).
+        active_project_ids: set[str] = set()
+        if settings.google_cloud_organization:
+            if org_active is None and not org_active_lookup_failed:
+                org_active = _fetch_projects_in_org(settings.google_cloud_organization)
+                if org_active is None:
+                    org_active_lookup_failed = True
+            if org_active:
+                active_project_ids.update(org_active)
 
-        # Filter out DELETED / DELETE_REQUESTED projects using Cloud Resource Manager (with pagination)
+        crm_active_lookup_failed = False
         try:
             crm_service = get_service("cloudresourcemanager", "v1")
-            active_project_ids = set()
             active_req = crm_service.projects().list(filter="lifecycleState:ACTIVE")
             max_pages = 100
             page_count = 0
@@ -240,18 +265,27 @@ class ProjectDiscoveryManager:
                 if next_req is active_req:
                     break
                 active_req = next_req
-            if active_project_ids:
-                projects = {p for p in projects if p in active_project_ids}
-                logger.info(
-                    "Filtered user accessible projects down to %d ACTIVE projects.",
-                    len(projects),
-                )
         except Exception as filter_ex:
+            crm_active_lookup_failed = True
             logger.warning(f"Could not filter active projects via Resource Manager: {filter_ex}")
+
+        if active_project_ids and not org_active_lookup_failed and not crm_active_lookup_failed:
+            projects = {p for p in projects if p in active_project_ids}
+            logger.info(
+                "Filtered user accessible projects down to %d ACTIVE projects.",
+                len(projects),
+            )
+        elif org_active_lookup_failed or crm_active_lookup_failed:
+            logger.warning(
+                "Skipping active-project pruning because an active-project lookup failed "
+                "(org_failed=%s, crm_failed=%s); avoiding pruning against a partial list.",
+                org_active_lookup_failed,
+                crm_active_lookup_failed,
+            )
 
         # Update cache
         with self.cache_lock:
-            self.user_projects_cache[user_email] = (now + CACHE_TTL_SECONDS, projects)
+            self.user_projects_cache[user_email] = (time.time() + CACHE_TTL_SECONDS, projects)
 
         logger.debug("Project discovery completed. Access allowed to: %s", list(projects))
         return projects
@@ -265,8 +299,13 @@ _USER_PROJECTS_CACHE = project_discovery_manager.user_projects_cache
 _CACHE_LOCK = project_discovery_manager.cache_lock
 
 
+_BILLING_PROJECTS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_BILLING_PROJECTS_LOCK = threading.Lock()
+BILLING_PROJECTS_CACHE_TTL = 600  # 10 minutes
+
+
 def list_billing_projects(billing_account_name: str) -> list[str]:
-    """Lists all projects associated with a given billing account.
+    """Lists all projects associated with a given billing account (cached for 10 minutes).
 
     Args:
         billing_account_name: The resource name of the billing account,
@@ -275,6 +314,16 @@ def list_billing_projects(billing_account_name: str) -> list[str]:
     Returns:
         A list of project IDs.
     """
+    now = time.time()
+    with _BILLING_PROJECTS_LOCK:
+        expired_accounts = [k for k, (expiry, _) in _BILLING_PROJECTS_CACHE.items() if now > expiry]
+        for ek in expired_accounts:
+            del _BILLING_PROJECTS_CACHE[ek]
+        if billing_account_name in _BILLING_PROJECTS_CACHE:
+            _, cached_projects = _BILLING_PROJECTS_CACHE[billing_account_name]
+            logger.debug("Cache hit for billing projects: %s", billing_account_name)
+            return list(cached_projects)
+
     try:
         service = get_service("cloudbilling", "v1")
 
@@ -306,6 +355,12 @@ def list_billing_projects(billing_account_name: str) -> list[str]:
                 break
             request = next_req
 
+        with _BILLING_PROJECTS_LOCK:
+            _BILLING_PROJECTS_CACHE[billing_account_name] = (
+                time.time() + BILLING_PROJECTS_CACHE_TTL,
+                list(projects),
+            )
+
         return projects
 
     except Exception as e:
@@ -318,22 +373,17 @@ _ORG_PROJECTS_LOCK = threading.Lock()
 ORG_PROJECTS_CACHE_TTL = 600  # 10 minutes
 
 
-def get_projects_in_org(org_id: str) -> set[str]:
-    """Retrieves all project IDs within a given organization using Cloud Asset Inventory.
-
-    Args:
-        org_id: The Google Cloud Organization ID.
-
-    Returns:
-        A set of project IDs.
-    """
+def _fetch_projects_in_org(org_id: str) -> set[str] | None:
+    """Retrieves active project IDs in an org via CAI, returning None on transient failure."""
     now = time.time()
     with _ORG_PROJECTS_LOCK:
+        expired_orgs = [k for k, (expiry, _) in _ORG_PROJECTS_CACHE.items() if now > expiry]
+        for ek in expired_orgs:
+            del _ORG_PROJECTS_CACHE[ek]
         if org_id in _ORG_PROJECTS_CACHE:
-            expiry, cached_projects = _ORG_PROJECTS_CACHE[org_id]
-            if now <= expiry:
-                logger.debug("Cache hit for organization projects: %s", org_id)
-                return cached_projects
+            _, cached_projects = _ORG_PROJECTS_CACHE[org_id]
+            logger.debug("Cache hit for organization projects: %s", org_id)
+            return set(cached_projects)
 
     try:
         service = get_service("cloudasset", "v1")
@@ -346,7 +396,9 @@ def get_projects_in_org(org_id: str) -> set[str]:
             scope,
             asset_types,
         )
-        request = service.v1().searchAllResources(scope=scope, assetTypes=asset_types)
+        request = service.v1().searchAllResources(
+            scope=scope, assetTypes=asset_types, query="state:ACTIVE"
+        )
         max_pages = 100
         page_count = 0
 
@@ -359,6 +411,8 @@ def get_projects_in_org(org_id: str) -> set[str]:
                 "searchAllResources returned %d resource items.", len(response.get("results", []))
             )
             for asset in response.get("results", []):
+                if asset.get("state") not in (None, "ACTIVE"):
+                    continue
                 name = asset.get("name", "")
                 if "/projects/" in name:
                     project_id = name.split("/projects/")[-1].split("/")[0]
@@ -372,12 +426,24 @@ def get_projects_in_org(org_id: str) -> set[str]:
             request = next_req
 
         with _ORG_PROJECTS_LOCK:
-            _ORG_PROJECTS_CACHE[org_id] = (now + ORG_PROJECTS_CACHE_TTL, projects)
+            _ORG_PROJECTS_CACHE[org_id] = (time.time() + ORG_PROJECTS_CACHE_TTL, projects)
 
         return projects
     except Exception as e:
         logger.warning(f"Failed to list projects in organization {org_id}: {e}")
-        return set()
+        return None
+
+
+def get_projects_in_org(org_id: str) -> set[str]:
+    """Retrieves all active project IDs within a given organization using Cloud Asset Inventory.
+
+    Args:
+        org_id: The Google Cloud Organization ID.
+
+    Returns:
+        A set of project IDs.
+    """
+    return _fetch_projects_in_org(org_id) or set()
 
 
 def get_user_accessible_projects(user_email: str) -> set[str]:

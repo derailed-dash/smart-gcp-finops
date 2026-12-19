@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 # avoid serialising raw SQL caches into ADK SessionState
 # Avoids heavy JSON serialisation overhead and OTEL trace bloat
 _IN_MEMORY_BQ_CACHE: dict[str, dict[str, Any]] = {}
+_IN_MEMORY_BQ_CACHE_LOCK = threading.Lock()
+MAX_IN_MEMORY_BQ_SESSIONS = 200
+MAX_QUERIES_PER_SESSION = 100
 
 # Global private metadata cache for billing table strings and project permissions
 _METADATA_CACHE: dict[str, Any] = {}
@@ -195,7 +198,9 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
                     "Dynamically routed resource-level query to standard table (no resource fields referenced)."
                 )
 
-            sanitized_projects = [p for p in allowed_projects if re.match(r"^[a-z0-9\-]+$", p)]
+            sanitized_projects = sorted(
+                p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p)
+            )
 
             # Intersect with any explicit project ID filters present in the original SQL.
             # Benefits:
@@ -280,19 +285,21 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
         # Normalise SQL format to standardise cache keys
         normalised_sql = re.sub(r"\s+", " ", sql).strip()
 
-        # Check in-memory query cache
+        # Check bounded LRU in-memory query cache
         session_id = (
             tool_context.session.id
             if (tool_context.session and tool_context.session.id)
             else "default"
         )
-        if session_id not in _IN_MEMORY_BQ_CACHE:
-            _IN_MEMORY_BQ_CACHE[session_id] = {}
-        bq_cache = _IN_MEMORY_BQ_CACHE[session_id]
-
-        if normalised_sql in bq_cache:
-            logger.debug("BQ Cache hit in memory for query: %s...", normalised_sql[:60])
-            return bq_cache[normalised_sql]
+        with _IN_MEMORY_BQ_CACHE_LOCK:
+            if session_id in _IN_MEMORY_BQ_CACHE:
+                bq_cache = _IN_MEMORY_BQ_CACHE.pop(session_id)
+                _IN_MEMORY_BQ_CACHE[session_id] = bq_cache
+                if normalised_sql in bq_cache:
+                    cached_result = bq_cache.pop(normalised_sql)
+                    bq_cache[normalised_sql] = cached_result
+                    logger.debug("BQ Cache hit in memory for query: %s...", normalised_sql[:60])
+                    return cached_result
 
         # Cache miss - execute the actual BigQuery query
         logger.debug("BQ Cache miss in memory for query: %s...", normalised_sql[:60])
@@ -302,8 +309,16 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
         result = [{k: _serialise_value(v) for k, v in row.items()} for row in rows]
         logger.debug("BigQuery returned %d rows.", len(result))
 
-        # Write to in-memory query cache
-        bq_cache[normalised_sql] = result
+        # Write to bounded LRU in-memory query cache
+        with _IN_MEMORY_BQ_CACHE_LOCK:
+            bq_cache = _IN_MEMORY_BQ_CACHE.pop(session_id, {})
+            bq_cache.pop(normalised_sql, None)
+            bq_cache[normalised_sql] = result
+            while len(bq_cache) > MAX_QUERIES_PER_SESSION:
+                bq_cache.pop(next(iter(bq_cache)))
+            _IN_MEMORY_BQ_CACHE[session_id] = bq_cache
+            while len(_IN_MEMORY_BQ_CACHE) > MAX_IN_MEMORY_BQ_SESSIONS:
+                _IN_MEMORY_BQ_CACHE.pop(next(iter(_IN_MEMORY_BQ_CACHE)))
 
         # Blackboard Auto-Caching: Automatically populates standard context keys on the session state
         # blackboard. This allows downstream subagents (e.g. RootCauseAnalyst, CloudAdvisor) to access

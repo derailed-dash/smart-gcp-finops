@@ -67,10 +67,12 @@ def get_cai_metadata_for_resources(
     cache_key = tuple(sorted(resource_names))
     now = time.time()
     with _METADATA_CACHE_LOCK:
+        expired_keys = [k for k, (expiry, _) in _METADATA_CACHE.items() if now > expiry]
+        for ek in expired_keys:
+            del _METADATA_CACHE[ek]
         if cache_key in _METADATA_CACHE:
-            expiry, cached_data = _METADATA_CACHE[cache_key]
-            if now <= expiry:
-                return cached_data
+            _, cached_data = _METADATA_CACHE[cache_key]
+            return cached_data
 
     all_metadata = []
 
@@ -87,6 +89,8 @@ def get_cai_metadata_for_resources(
                     names_to_query.remove(record["resource_name"])
 
     if not names_to_query:
+        with _METADATA_CACHE_LOCK:
+            _METADATA_CACHE[cache_key] = (time.time() + CAI_CACHE_TTL, all_metadata)
         return all_metadata
 
     # 2. Resource Grouping (Project Scope Fallback)
@@ -130,7 +134,7 @@ def get_cai_metadata_for_resources(
                         all_metadata.append(record["cai_metadata"])
 
     with _METADATA_CACHE_LOCK:
-        _METADATA_CACHE[cache_key] = (now + CAI_CACHE_TTL, all_metadata)
+        _METADATA_CACHE[cache_key] = (time.time() + CAI_CACHE_TTL, all_metadata)
 
     return all_metadata
 
@@ -190,15 +194,17 @@ def get_cai_history_for_resource(
     cache_key = (resource_name, start_time, end_time)
     now = time.time()
     with _HISTORY_CACHE_LOCK:
+        expired_keys = [k for k, (expiry, _) in _HISTORY_CACHE.items() if now > expiry]
+        for ek in expired_keys:
+            del _HISTORY_CACHE[ek]
         if cache_key in _HISTORY_CACHE:
-            expiry, cached_data = _HISTORY_CACHE[cache_key]
-            if now <= expiry:
-                logger.debug(
-                    "CAI history cache hit for resource: %s (returned %d records)",
-                    resource_name,
-                    len(cached_data),
-                )
-                return cached_data
+            _, cached_data = _HISTORY_CACHE[cache_key]
+            logger.debug(
+                "CAI history cache hit for resource: %s (returned %d records)",
+                resource_name,
+                len(cached_data),
+            )
+            return cached_data
 
     history_results = []
 
@@ -241,7 +247,7 @@ def get_cai_history_for_resource(
     )
 
     with _HISTORY_CACHE_LOCK:
-        _HISTORY_CACHE[cache_key] = (now + CAI_CACHE_TTL, history_results)
+        _HISTORY_CACHE[cache_key] = (time.time() + CAI_CACHE_TTL, history_results)
 
     return history_results
 

@@ -19,11 +19,11 @@ import re
 import statistics
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from google.auth import default
 from google.cloud import bigquery
 
+from finops_agent.app_utils.tools import _get_bq_client
 from finops_agent.app_utils.zombie_tools import list_zombie_resources
 from finops_agent.config import settings
 
@@ -41,6 +41,10 @@ def execute_dashboard_query(client: bigquery.Client, sql: str) -> list:
     normalised_sql = re.sub(r"\s+", " ", sql).strip()
 
     with _DASHBOARD_CACHE_LOCK:
+        expired_keys = [k for k, (expiry, _) in _DASHBOARD_QUERY_CACHE.items() if now > expiry]
+        for ek in expired_keys:
+            del _DASHBOARD_QUERY_CACHE[ek]
+
         if normalised_sql in _DASHBOARD_QUERY_CACHE:
             expiry, result = _DASHBOARD_QUERY_CACHE[normalised_sql]
             if now <= expiry:
@@ -52,7 +56,7 @@ def execute_dashboard_query(client: bigquery.Client, sql: str) -> list:
     result = list(job.result())
 
     with _DASHBOARD_CACHE_LOCK:
-        _DASHBOARD_QUERY_CACHE[normalised_sql] = (now + DASHBOARD_CACHE_TTL, result)
+        _DASHBOARD_QUERY_CACHE[normalised_sql] = (time.time() + DASHBOARD_CACHE_TTL, result)
 
     return result
 
@@ -112,10 +116,7 @@ def get_actual_dashboard_metrics(
     }
 
     try:
-        credentials, _ = default()
-        client = bigquery.Client(
-            credentials=credentials, project=settings.google_cloud_billing_project
-        )
+        client = _get_bq_client()
     except Exception as e:
         logger.error(f"Failed to initialize BigQuery client for dashboard data: {e}")
         return fallback_response
@@ -126,37 +127,23 @@ def get_actual_dashboard_metrics(
     # 0. Setup access control project filter
     project_filter = ""
     if allowed_projects is not None:
-        sanitized_projects = [p for p in allowed_projects if re.match(r"^[a-z0-9\-]+$", p)]
+        sanitized_projects = sorted(p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p))
         if not sanitized_projects:
             project_filter = "AND 1=0"
         else:
             proj_list = ", ".join(f"'{p}'" for p in sanitized_projects)
             project_filter = f"AND project.id IN ({proj_list})"
 
-    # Get actual billing currency dynamically from standard table
-    currency = "GBP"
-    try:
-        currency_query = f"""
-        SELECT DISTINCT currency
-        FROM `{standard_table_id}`
-        WHERE usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
-        {project_filter}
-        LIMIT 1
-        """
-        cur_results = execute_dashboard_query(client, currency_query)
-        if cur_results:
-            currency = cur_results[0].currency or "GBP"
-    except Exception as e:
-        logger.error(f"Error querying dynamic currency: {e}")
-
     # Construct SQL Queries
-    now = datetime.now()
+    currency = "GBP"
+    now = datetime.now(UTC)
     current_year_month = now.strftime("%Y-%m")
 
     month_query = f"""
     SELECT
       FORMAT_TIMESTAMP('%Y-%m', usage_start_time) as billing_month,
-      SUM(cost) as monthly_cost
+      SUM(cost) as monthly_cost,
+      ANY_VALUE(currency) as currency
     FROM `{standard_table_id}`
     WHERE usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 2 MONTH))
     {project_filter}
@@ -191,23 +178,41 @@ def get_actual_dashboard_metrics(
     ORDER BY monthly_cost DESC
     """
 
+    telemetry_day_query = f"""
+    SELECT EXTRACT(DAY FROM MAX(usage_start_time)) as max_day
+    FROM `{standard_table_id}`
+    WHERE usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
+    {project_filter}
+    """
+
     # Dispatch tasks concurrently via ThreadPoolExecutor
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    with ThreadPoolExecutor(max_workers=6) as executor:
         future_month = executor.submit(execute_dashboard_query, client, month_query)
         future_daily = executor.submit(execute_dashboard_query, client, daily_query)
         future_explorer = executor.submit(execute_dashboard_query, client, explorer_query)
+        future_telemetry_day = (
+            executor.submit(execute_dashboard_query, client, telemetry_day_query)
+            if client_day is None
+            else None
+        )
         future_disks = executor.submit(list_zombie_resources, "UNATTACHED_DISKS")
         future_ips = executor.submit(list_zombie_resources, "IDLE_IPS")
 
-        # 2. Process Month-to-Date Spend and MoM Change
+        # 2. Process Month-to-Date Spend, Currency, and MoM Change
         mtd_spend = 0.0
         mtd_change = 0.0
         forecast = 0.0
 
         try:
             month_results = future_month.result()
+
+            for row in month_results:
+                cur = getattr(row, "currency", None)
+                if isinstance(cur, str) and cur:
+                    currency = cur
+                    break
 
             costs = {
                 row.billing_month: float(row.monthly_cost or 0.0)
@@ -234,13 +239,9 @@ def get_actual_dashboard_metrics(
             else:
                 elapsed_days = max(now.day, 1)
                 try:
-                    telemetry_day_query = f"""
-                    SELECT EXTRACT(DAY FROM MAX(usage_start_time)) as max_day
-                    FROM `{standard_table_id}`
-                    WHERE usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
-                    {project_filter}
-                    """
-                    day_results = execute_dashboard_query(client, telemetry_day_query)
+                    day_results = (
+                        future_telemetry_day.result() if future_telemetry_day is not None else []
+                    )
                     if day_results and day_results[0].max_day is not None:
                         elapsed_days = max(int(day_results[0].max_day), 1)
                         elapsed_days = min(elapsed_days, days_in_month)
@@ -269,24 +270,24 @@ def get_actual_dashboard_metrics(
             sorted_services = sorted(service_totals.items(), key=lambda x: x[1], reverse=True)
             top_n_services = [name for name, total in sorted_services[:3] if total > 0]
 
-            daily_map = {}
+            daily_map: dict[str, dict[str, float]] = {}
             for row in daily_results:
-                d_str = (
-                    row.usage_date.strftime("%m/%d")
+                sort_key = (
+                    row.usage_date.strftime("%Y-%m-%d")
                     if hasattr(row.usage_date, "strftime")
                     else str(row.usage_date)
                 )
                 srv = row.service_description or "Unknown Service"
                 cost = float(row.daily_cost)
 
-                if d_str not in daily_map:
-                    daily_map[d_str] = {}
-                daily_map[d_str][srv] = daily_map[d_str].get(srv, 0.0) + cost
+                if sort_key not in daily_map:
+                    daily_map[sort_key] = {}
+                daily_map[sort_key][srv] = daily_map[sort_key].get(srv, 0.0) + cost
 
             sorted_dates = sorted(daily_map.keys())
-            for d_str in sorted_dates:
-                day_costs = daily_map[d_str]
-                row_dict = {"date": d_str}
+            for sort_key in sorted_dates:
+                day_costs = daily_map[sort_key]
+                row_dict = {"date": sort_key}
 
                 other_sum = 0.0
                 for srv, cost in day_costs.items():
@@ -301,7 +302,7 @@ def get_actual_dashboard_metrics(
 
                 if other_sum > 0:
                     row_dict["Other"] = round(other_sum, 2)
-                elif "Other" in top_services or len(sorted_services) > 3:
+                elif len(sorted_services) > 3:
                     row_dict["Other"] = 0.0
 
                 recent_spikes.append(row_dict)
@@ -355,7 +356,9 @@ def get_actual_dashboard_metrics(
                         "name": name,
                         "type": "Persistent Disk",
                         "project": proj,
-                        "size": (item.get("additionalAttributes") or {}).get("size", "Unknown Size"),
+                        "size": (item.get("additionalAttributes") or {}).get(
+                            "size", "Unknown Size"
+                        ),
                         "cost": cost,
                         "status": "UNATTACHED",
                     }
