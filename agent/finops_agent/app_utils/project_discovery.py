@@ -130,11 +130,16 @@ class ProjectDiscoveryManager:
                     "Falling back to project-level check."
                 )
 
-        # If the user has top-level organization/folder access, resolve org projects before Scenario B
-        # so we skip redundant per-project IAM RPCs for projects already known to be accessible.
+        # If the user has top-level organization/folder access, resolve org projects once before
+        # Scenario B so we skip redundant per-project IAM RPCs and avoid retrying CAI twice on failure.
+        org_active: set[str] | None = None
+        org_active_lookup_failed = False
         if has_top_level_access and settings.google_cloud_organization:
-            org_projects = get_projects_in_org(settings.google_cloud_organization)
-            projects.update(org_projects)
+            org_active = _fetch_projects_in_org(settings.google_cloud_organization)
+            if org_active is None:
+                org_active_lookup_failed = True
+            else:
+                projects.update(org_active)
 
         # Scenario B: Merge billing-linked projects not already discovered in Scenario A
         if settings.google_cloud_billing_account:
@@ -232,14 +237,15 @@ class ProjectDiscoveryManager:
         #    so service accounts without Org-level roles/browser do not silently drop accessible projects), and
         # 2. Cloud Resource Manager projects.list (covers standalone/orgless projects).
         active_project_ids: set[str] = set()
-        org_active_lookup_failed = False
         if settings.google_cloud_organization:
-            org_active = _fetch_projects_in_org(settings.google_cloud_organization)
-            if org_active is None:
-                org_active_lookup_failed = True
-            else:
+            if org_active is None and not org_active_lookup_failed:
+                org_active = _fetch_projects_in_org(settings.google_cloud_organization)
+                if org_active is None:
+                    org_active_lookup_failed = True
+            if org_active:
                 active_project_ids.update(org_active)
 
+        crm_active_lookup_failed = False
         try:
             crm_service = get_service("cloudresourcemanager", "v1")
             active_req = crm_service.projects().list(filter="lifecycleState:ACTIVE")
@@ -260,23 +266,26 @@ class ProjectDiscoveryManager:
                     break
                 active_req = next_req
         except Exception as filter_ex:
+            crm_active_lookup_failed = True
             logger.warning(f"Could not filter active projects via Resource Manager: {filter_ex}")
 
-        if active_project_ids and not org_active_lookup_failed:
+        if active_project_ids and not org_active_lookup_failed and not crm_active_lookup_failed:
             projects = {p for p in projects if p in active_project_ids}
             logger.info(
                 "Filtered user accessible projects down to %d ACTIVE projects.",
                 len(projects),
             )
-        elif org_active_lookup_failed:
+        elif org_active_lookup_failed or crm_active_lookup_failed:
             logger.warning(
-                "Skipping active-project pruning because org-wide CAI lookup failed; "
-                "avoiding pruning org projects against a partial CRM list."
+                "Skipping active-project pruning because an active-project lookup failed "
+                "(org_failed=%s, crm_failed=%s); avoiding pruning against a partial list.",
+                org_active_lookup_failed,
+                crm_active_lookup_failed,
             )
 
         # Update cache
         with self.cache_lock:
-            self.user_projects_cache[user_email] = (now + CACHE_TTL_SECONDS, projects)
+            self.user_projects_cache[user_email] = (time.time() + CACHE_TTL_SECONDS, projects)
 
         logger.debug("Project discovery completed. Access allowed to: %s", list(projects))
         return projects

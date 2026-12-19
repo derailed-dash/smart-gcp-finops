@@ -522,3 +522,56 @@ def test_get_user_accessible_projects_skips_pruning_on_cai_org_failure(
 
     projects = get_user_accessible_projects("test-user@example.com")
     assert projects == {"org-ai-project", "org-finops-prod"}
+
+
+@patch("finops_agent.app_utils.project_discovery._get_asset_v1_client")
+@patch("finops_agent.app_utils.project_discovery.list_billing_projects")
+@patch("finops_agent.app_utils.project_discovery.get_service")
+@patch("finops_agent.app_utils.project_discovery.settings")
+def test_get_user_accessible_projects_skips_pruning_on_crm_failure(
+    mock_settings, mock_get_service, mock_list_billing, mock_get_asset_client
+):
+    """If CRM projects.list fails transiently, do not prune standalone/orgless projects."""
+    from finops_agent.app_utils.project_discovery import get_user_accessible_projects
+
+    mock_asset_inst = MagicMock()
+    mock_asset_inst.search_all_iam_policies.side_effect = Exception("Asset API forbidden")
+    mock_get_asset_client.return_value = mock_asset_inst
+
+    _USER_PROJECTS_CACHE.clear()
+    mock_settings.google_cloud_organization = "123456789"
+    mock_settings.google_cloud_billing_account = "012345-ABCDEF-012345"
+    mock_list_billing.return_value = ["orgless-sandbox-1"]
+
+    mock_asset_service = MagicMock()
+    mock_crm_service = MagicMock()
+    mock_get_service.side_effect = lambda name, version: (
+        mock_asset_service if name == "cloudasset" else mock_crm_service
+    )
+
+    mock_asset_service.v1().searchAllIamPolicies().execute.return_value = {
+        "results": [
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-finops-prod"},
+        ]
+    }
+    mock_asset_service.v1().searchAllIamPolicies_next.return_value = None
+
+    mock_asset_service.v1().searchAllResources().execute.return_value = {
+        "results": [
+            {
+                "name": "//cloudresourcemanager.googleapis.com/projects/org-finops-prod",
+                "state": "ACTIVE",
+            },
+        ]
+    }
+    mock_asset_service.v1().searchAllResources_next.return_value = None
+
+    # Scenario B IAM check confirms access to orgless-sandbox-1
+    mock_crm_service.projects().getIamPolicy().execute.return_value = {
+        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@example.com"]}]
+    }
+    # Transient CRM 503 during active-project filtering
+    mock_crm_service.projects().list().execute.side_effect = RuntimeError("CRM 503")
+
+    projects = get_user_accessible_projects("test-user@example.com")
+    assert projects == {"org-finops-prod", "orgless-sandbox-1"}

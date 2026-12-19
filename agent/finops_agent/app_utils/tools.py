@@ -198,7 +198,9 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
                     "Dynamically routed resource-level query to standard table (no resource fields referenced)."
                 )
 
-            sanitized_projects = [p for p in allowed_projects if re.match(r"^[a-z0-9\-]+$", p)]
+            sanitized_projects = sorted(
+                p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p)
+            )
 
             # Intersect with any explicit project ID filters present in the original SQL.
             # Benefits:
