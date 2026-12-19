@@ -148,7 +148,7 @@ def list_zombie_resources(
                 f"Global cache hit for zombie resource search: {category} (project: {project_id})"
             )
             # Sync back to session state for subsequent turns
-            if tool_context and tool_context.state:
+            if tool_context and tool_context.state is not None:
                 state_key = f"zombies_{category}_{project_id}"
                 tool_context.state[state_key] = (expiry, cached_data)
             return cached_data
