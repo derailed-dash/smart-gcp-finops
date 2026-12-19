@@ -192,12 +192,55 @@ def test_list_zombie_resources_evicts_expired_global_cache(mock_search):
     from finops_agent.app_utils.zombie_tools import _ZOMBIE_CACHE
 
     now = time.time()
-    _ZOMBIE_CACHE[("IDLE_IPS", "expired-proj")] = (now - 10, [{"name": "stale"}])
-    _ZOMBIE_CACHE[("UNATTACHED_DISKS", "fresh-proj")] = (now + 60, [{"name": "fresh"}])
+    _ZOMBIE_CACHE[("IDLE_IPS", "expired-proj", None)] = (now - 10, [{"name": "stale"}])
+    _ZOMBIE_CACHE[("UNATTACHED_DISKS", "fresh-proj", None)] = (now + 60, [{"name": "fresh"}])
 
     res = list_zombie_resources("UNATTACHED_DISKS", project_id="fresh-proj")
 
     assert res == [{"name": "fresh"}]
-    assert ("IDLE_IPS", "expired-proj") not in _ZOMBIE_CACHE
-    assert ("UNATTACHED_DISKS", "fresh-proj") in _ZOMBIE_CACHE
+    assert ("IDLE_IPS", "expired-proj", None) not in _ZOMBIE_CACHE
+    assert ("UNATTACHED_DISKS", "fresh-proj", None) in _ZOMBIE_CACHE
     mock_search.assert_not_called()
+
+
+@patch("finops_agent.app_utils.zombie_tools.get_active_billing_projects")
+@patch("finops_agent.app_utils.zombie_tools.list_billing_projects")
+@patch("finops_agent.app_utils.zombie_tools.search_zombie_resources")
+def test_list_zombie_resources_global_cache_enforces_allowed_projects(
+    mock_search, mock_list_projects, mock_get_active_projects
+):
+    """Verify global _ZOMBIE_CACHE never leaks cached resources across project scopes."""
+    from unittest.mock import MagicMock
+
+    from google.adk.tools import ToolContext
+
+    old_org = settings.google_cloud_organization
+    settings.google_cloud_organization = None
+    try:
+        # 1. Warm global cache for proj-a without user context
+        mock_search.return_value = [{"name": "//compute.googleapis.com/projects/proj-a/disks/d1"}]
+        unscoped = list_zombie_resources("UNATTACHED_DISKS", project_id="proj-a")
+        assert len(unscoped) == 1
+
+        # User B (only allowed proj-b) requests proj-a -> must get Unauthorized, not cached proj-a data
+        user_b_ctx = MagicMock(spec=ToolContext)
+        user_b_ctx.user_id = "user-b@example.com"
+        user_b_ctx.state = {"allowed_projects": ["proj-b"]}
+        denied = list_zombie_resources(
+            "UNATTACHED_DISKS", project_id="proj-a", tool_context=user_b_ctx
+        )
+        assert denied and "Unauthorized" in denied[0]["error"]
+
+        # 2. Warm global cache without project_id (as dashboard_data.py does with tool_context=None)
+        mock_get_active_projects.return_value = []
+        mock_list_projects.return_value = ["proj-a"]
+        all_res = list_zombie_resources("UNATTACHED_DISKS")
+        assert len(all_res) == 1
+
+        # Zero-project user must receive [] instead of cached org/billing-wide results
+        zero_ctx = MagicMock(spec=ToolContext)
+        zero_ctx.user_id = "zero@example.com"
+        zero_ctx.state = {"allowed_projects": []}
+        assert list_zombie_resources("UNATTACHED_DISKS", tool_context=zero_ctx) == []
+    finally:
+        settings.google_cloud_organization = old_org

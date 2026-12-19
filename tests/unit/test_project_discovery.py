@@ -328,7 +328,7 @@ def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_
     mock_settings.google_cloud_organization = "123456789"
     mock_settings.google_cloud_billing_account = "012345-ABCDEF-012345"
 
-    mock_list_billing.return_value = ["scratch-dev-428715", "finops-admin-prd"]
+    mock_list_billing.return_value = ["orgless-sandbox-1", "org-finops-prod"]
 
     mock_asset_service = MagicMock()
     mock_crm_service = MagicMock()
@@ -345,7 +345,7 @@ def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_
         "results": [
             {"resource": "//cloudresourcemanager.googleapis.com/projects/org-ai-project"},
             {"resource": "//cloudresourcemanager.googleapis.com/projects/org-cloudrun-project"},
-            {"resource": "//cloudresourcemanager.googleapis.com/projects/finops-admin-prd"},
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-finops-prod"},
             {"resource": "//cloudresourcemanager.googleapis.com/projects/deleted-org-project"},
         ]
     }
@@ -363,7 +363,7 @@ def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_
                 "state": "ACTIVE",
             },
             {
-                "name": "//cloudresourcemanager.googleapis.com/projects/finops-admin-prd",
+                "name": "//cloudresourcemanager.googleapis.com/projects/org-finops-prod",
                 "state": "ACTIVE",
             },
             {
@@ -374,11 +374,11 @@ def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_
     }
     mock_asset_service.v1().searchAllResources_next.return_value = None
 
-    # CRM projects.list (as Prod SA) only sees finops-admin-prd and orgless scratch-dev-428715
+    # CRM projects.list (as Prod SA) only sees org-finops-prod and orgless orgless-sandbox-1
     mock_crm_service.projects().list().execute.return_value = {
         "projects": [
-            {"projectId": "finops-admin-prd", "lifecycleState": "ACTIVE"},
-            {"projectId": "scratch-dev-428715", "lifecycleState": "ACTIVE"},
+            {"projectId": "org-finops-prod", "lifecycleState": "ACTIVE"},
+            {"projectId": "orgless-sandbox-1", "lifecycleState": "ACTIVE"},
         ]
     }
     mock_crm_service.projects().list_next.return_value = None
@@ -392,8 +392,8 @@ def test_get_user_accessible_projects_preserves_org_projects_when_crm_only_sees_
     assert projects == {
         "org-ai-project",
         "org-cloudrun-project",
-        "finops-admin-prd",
-        "scratch-dev-428715",
+        "org-finops-prod",
+        "orgless-sandbox-1",
     }
     assert "deleted-org-project" not in projects
 
