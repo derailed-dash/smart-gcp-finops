@@ -383,7 +383,7 @@ def _fetch_projects_in_org(org_id: str) -> set[str] | None:
         if org_id in _ORG_PROJECTS_CACHE:
             _, cached_projects = _ORG_PROJECTS_CACHE[org_id]
             logger.debug("Cache hit for organization projects: %s", org_id)
-            return cached_projects
+            return set(cached_projects)
 
     try:
         service = get_service("cloudasset", "v1")
