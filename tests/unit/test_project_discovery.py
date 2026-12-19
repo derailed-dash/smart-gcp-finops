@@ -480,3 +480,45 @@ def test_get_user_accessible_projects_skips_iam_for_org_discovered_projects(
     assert projects == {"org-proj-1", "org-proj-2"}
     mock_get_asset_client.assert_not_called()
     mock_crm_service.projects().getIamPolicy.assert_not_called()
+
+
+@patch("finops_agent.app_utils.project_discovery._get_asset_v1_client")
+@patch("finops_agent.app_utils.project_discovery.list_billing_projects")
+@patch("finops_agent.app_utils.project_discovery.get_service")
+@patch("finops_agent.app_utils.project_discovery.settings")
+def test_get_user_accessible_projects_skips_pruning_on_cai_org_failure(
+    mock_settings, mock_get_service, mock_list_billing, mock_get_asset_client
+):
+    """If CAI org lookup fails transiently, do not prune org projects against a partial CRM list."""
+    from finops_agent.app_utils.project_discovery import get_user_accessible_projects
+
+    _USER_PROJECTS_CACHE.clear()
+    mock_settings.google_cloud_organization = "123456789"
+    mock_settings.google_cloud_billing_account = None
+    mock_list_billing.return_value = []
+
+    mock_asset_service = MagicMock()
+    mock_crm_service = MagicMock()
+    mock_get_service.side_effect = lambda name, version: (
+        mock_asset_service if name == "cloudasset" else mock_crm_service
+    )
+
+    mock_asset_service.v1().searchAllIamPolicies().execute.return_value = {
+        "results": [
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-ai-project"},
+            {"resource": "//cloudresourcemanager.googleapis.com/projects/org-finops-prod"},
+        ]
+    }
+    mock_asset_service.v1().searchAllIamPolicies_next.return_value = None
+
+    # Transient CAI failure during active-org lookup
+    mock_asset_service.v1().searchAllResources().execute.side_effect = RuntimeError("CAI 503")
+
+    # CRM only sees the subset visible to the Prod SA
+    mock_crm_service.projects().list().execute.return_value = {
+        "projects": [{"projectId": "org-finops-prod", "lifecycleState": "ACTIVE"}]
+    }
+    mock_crm_service.projects().list_next.return_value = None
+
+    projects = get_user_accessible_projects("test-user@example.com")
+    assert projects == {"org-ai-project", "org-finops-prod"}

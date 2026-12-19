@@ -105,7 +105,8 @@ def list_zombie_resources(
         )
 
         allowed_projects = list(get_user_accessible_projects(tool_context.user_id))
-        tool_context.state["allowed_projects"] = allowed_projects
+        if tool_context.state is not None:
+            tool_context.state["allowed_projects"] = allowed_projects
 
     if project_id:
         if allowed_projects is not None and project_id not in allowed_projects:
@@ -116,7 +117,13 @@ def list_zombie_resources(
         return []
 
     now = time.time()
-    scope_key = tuple(sorted(allowed_projects)) if allowed_projects is not None else None
+    # When project_id is explicitly provided (already authorised above), omit allowed_projects
+    # so different authorised users share the same per-project cache entry.
+    scope_key = (
+        tuple(sorted(allowed_projects))
+        if (project_id is None and allowed_projects is not None)
+        else None
+    )
     cache_key = (category, project_id, scope_key)
 
     # 1. ADK session state cache check (survives container scale-down)

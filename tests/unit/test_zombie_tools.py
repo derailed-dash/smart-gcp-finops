@@ -244,3 +244,33 @@ def test_list_zombie_resources_global_cache_enforces_allowed_projects(
         assert list_zombie_resources("UNATTACHED_DISKS", tool_context=zero_ctx) == []
     finally:
         settings.google_cloud_organization = old_org
+
+
+@patch("finops_agent.app_utils.project_discovery.get_user_accessible_projects")
+@patch("finops_agent.app_utils.zombie_tools.search_zombie_resources")
+def test_list_zombie_resources_none_state_and_per_project_cache_sharing(
+    mock_search, mock_get_projects
+):
+    """Verify state=None does not raise TypeError and authorised users share per-project cache."""
+    from unittest.mock import MagicMock
+
+    from google.adk.tools import ToolContext
+
+    mock_get_projects.return_value = {"proj-a"}
+    mock_search.return_value = [{"name": "//compute.googleapis.com/projects/proj-a/disks/d1"}]
+
+    ctx_none_state = MagicMock(spec=ToolContext)
+    ctx_none_state.user_id = "user-a@example.com"
+    ctx_none_state.state = None
+    res_a = list_zombie_resources(
+        "UNATTACHED_DISKS", project_id="proj-a", tool_context=ctx_none_state
+    )
+    assert len(res_a) == 1
+
+    # Different user with different unrelated projects, both authorised for proj-a -> cache hit
+    ctx_b = MagicMock(spec=ToolContext)
+    ctx_b.user_id = "user-b@example.com"
+    ctx_b.state = {"allowed_projects": ["proj-a", "proj-b"]}
+    res_b = list_zombie_resources("UNATTACHED_DISKS", project_id="proj-a", tool_context=ctx_b)
+    assert res_b == res_a
+    assert mock_search.call_count == 1

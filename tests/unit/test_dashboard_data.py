@@ -254,10 +254,10 @@ def test_get_actual_dashboard_metrics_sorts_dates_across_year_boundary(
 
     metrics = get_actual_dashboard_metrics()
     assert [entry["date"] for entry in metrics["recentSpikes"]] == [
-        "12/30",
-        "12/31",
-        "01/01",
-        "01/02",
+        "2026-12-30",
+        "2026-12-31",
+        "2027-01-01",
+        "2027-01-02",
     ]
 
 

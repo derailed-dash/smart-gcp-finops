@@ -232,8 +232,13 @@ class ProjectDiscoveryManager:
         #    so service accounts without Org-level roles/browser do not silently drop accessible projects), and
         # 2. Cloud Resource Manager projects.list (covers standalone/orgless projects).
         active_project_ids: set[str] = set()
+        org_active_lookup_failed = False
         if settings.google_cloud_organization:
-            active_project_ids.update(get_projects_in_org(settings.google_cloud_organization))
+            org_active = _fetch_projects_in_org(settings.google_cloud_organization)
+            if org_active is None:
+                org_active_lookup_failed = True
+            else:
+                active_project_ids.update(org_active)
 
         try:
             crm_service = get_service("cloudresourcemanager", "v1")
@@ -257,11 +262,16 @@ class ProjectDiscoveryManager:
         except Exception as filter_ex:
             logger.warning(f"Could not filter active projects via Resource Manager: {filter_ex}")
 
-        if active_project_ids:
+        if active_project_ids and not org_active_lookup_failed:
             projects = {p for p in projects if p in active_project_ids}
             logger.info(
                 "Filtered user accessible projects down to %d ACTIVE projects.",
                 len(projects),
+            )
+        elif org_active_lookup_failed:
+            logger.warning(
+                "Skipping active-project pruning because org-wide CAI lookup failed; "
+                "avoiding pruning org projects against a partial CRM list."
             )
 
         # Update cache
@@ -354,15 +364,8 @@ _ORG_PROJECTS_LOCK = threading.Lock()
 ORG_PROJECTS_CACHE_TTL = 600  # 10 minutes
 
 
-def get_projects_in_org(org_id: str) -> set[str]:
-    """Retrieves all project IDs within a given organization using Cloud Asset Inventory.
-
-    Args:
-        org_id: The Google Cloud Organization ID.
-
-    Returns:
-        A set of project IDs.
-    """
+def _fetch_projects_in_org(org_id: str) -> set[str] | None:
+    """Retrieves active project IDs in an org via CAI, returning None on transient failure."""
     now = time.time()
     with _ORG_PROJECTS_LOCK:
         expired_orgs = [k for k, (expiry, _) in _ORG_PROJECTS_CACHE.items() if now > expiry]
@@ -414,12 +417,24 @@ def get_projects_in_org(org_id: str) -> set[str]:
             request = next_req
 
         with _ORG_PROJECTS_LOCK:
-            _ORG_PROJECTS_CACHE[org_id] = (now + ORG_PROJECTS_CACHE_TTL, projects)
+            _ORG_PROJECTS_CACHE[org_id] = (time.time() + ORG_PROJECTS_CACHE_TTL, projects)
 
         return projects
     except Exception as e:
         logger.warning(f"Failed to list projects in organization {org_id}: {e}")
-        return set()
+        return None
+
+
+def get_projects_in_org(org_id: str) -> set[str]:
+    """Retrieves all active project IDs within a given organization using Cloud Asset Inventory.
+
+    Args:
+        org_id: The Google Cloud Organization ID.
+
+    Returns:
+        A set of project IDs.
+    """
+    return _fetch_projects_in_org(org_id) or set()
 
 
 def get_user_accessible_projects(user_email: str) -> set[str]:

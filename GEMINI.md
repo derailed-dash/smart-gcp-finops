@@ -4,37 +4,16 @@
 
 Refer to [docs/PRODUCT.md](docs/PRODUCT.md) for the complete Product Requirement Document containing the product vision, functional specifications, target audience, and success metrics.
 
-## Tool Use: Skills, Gemini Enterprise Agent Platform, Agent Runtime and ADK
+## Tool Use: Skills, MCP Servers, and ADK
 
-Be sure to use all **agents** skills, **Gemini Enterprise Agent Platform** skills, and **ADK** skills you have available for developing ADK agents and best practices, and use **adk-docs-mcp** for latest ADK documentation. 
+Use the active MCP servers and skills rather than relying on pre-training:
 
-You will have additional skills available to you, but always check if the following can help with a particular task.
-
-### ADK & agents-cli Lifecycle Skills
-
-- `google-agents-cli-workflow`: Entrypoint for building ADK agents (scaffold, build, evaluate, deploy, publish, observe).
-- `google-agents-cli-scaffold`: Creating and upgrading agent projects (agents-cli scaffold create/enhance/upgrade).
-- `google-agents-cli-adk-code`: Agent Development Kit (ADK) Python API patterns, tool definitions, callbacks, and state management.
-- `google-agents-cli-deploy`: Configuring and executing deployments to Agent Runtime, Cloud Run, or GKE.
-- `google-agents-cli-eval`: Running agent evaluations and understanding the Agent Platform Quality Flywheel.
-- `google-agents-cli-observability`: Monitoring, tracing, and logging deployed ADK agents in production.
-- `google-agents-cli-publish`: Registering and publishing ADK agents to the Gemini Enterprise / Agent Registry.
-
-### Gemini Enterprise Agent Platform APIs
-
-- `gemini-api`: Vertex AI, Google Cloud, and Agent Platform enterprise usage with the Google Gen AI SDK.
-- `gemini-agents-api / gemini-managed-agents-api`: Creating, configuring, and managing custom Agent resources programmatically.
-- `gemini-interactions-api`: Stateful, server-managed multi-turn conversation and function execution workflows.
-
-### Agent Platform Engine & Model Management
-
-- `agent-platform-deploy`: Deploying models and tuned weights to Agent Platform endpoints.
-- `agent-platform-model-registry`: Uploading, versioning, and managing models in the Agent Platform Model Registry.
-- `agent-platform-prompt-management`: Managing and versioning system/agent prompts.
-- `agent-platform-rag-engine-management`: Managing RAG Engine Corpora and retrieving grounded contexts.
-- `agent-platform-skill-registry`: Integrating and searching for registered agent skills.
-- `agent-platform-tuning`: Fine-tuning models on Agent Platform infrastructure.
-- `agent-platform-tuning-management`: Managing GenAI tuning jobs (listing, checking, cancelling).
+- **Docs MCP servers**: `google-developer-knowledge-wrapper` (or `google-cloud-developer_developer-knowledge`) for Google Cloud docs and `gemini-api_gemini-api-docs` for Gemini API / SDK docs.
+- **Core active skills**:
+  - `google-agents-cli-workflow`: Entrypoint for building, evaluating, deploying, and observing ADK agents.
+  - `finding-google-skills`: Locate specialised Google Cloud / ADK catalog skills on demand.
+  - `gemini-api-dev`: Current `google-genai` SDK patterns (Interactions API, thinking config, media, transcription).
+  - `tiered-rubric-loop`: 3-tier verification gate against [docs/RUBRIC.md](docs/RUBRIC.md) (`B1`–`B8`).
 
 ## ADK + React UI Best Practices
 
@@ -44,104 +23,39 @@ You will have additional skills available to you, but always check if the follow
 
 ## Key Internal Documentation
 
-- README.md - Project README; the developer's front door
-- TODO.md - High level plan for the project
-- docs/PRODUCT.md - The product spec
-- docs/architecture-and-walkthrough.md - The main architecture, including design decisions
-- docs/spec_multiagent_split.md - Technical specification for the multi-agent split phase
-- docs/DESIGN.md - Where we will capture the UI design
-- docs/testing.md - Where we will document test strategy, summary of tests, testing instructions, any manual testing processes
-- docs/RUBRIC.md - Permanent 3-tier verification rubric (`B1`–`B8`) for `tiered-rubric-loop`
-- docs/JOURNEY-RUBRIC-AND-EVALS.md - Journey log, ADK eval gotchas, verification receipts, and baseline eval scores
-- docs/blog.md - A blog post document we will build along the way
-- /deployment/README.md - Deployment and CI/CD documentation
+- [README.md](README.md) — Project README; the developer's front door
+- [TODO.md](TODO.md) — High-level plan and backlog
+- [docs/PRODUCT.md](docs/PRODUCT.md) — Product specification
+- [docs/architecture-and-walkthrough.md](docs/architecture-and-walkthrough.md) — Main architecture and design decisions
+- [docs/spec_multiagent_split.md](docs/spec_multiagent_split.md) — Technical specification for the multi-agent split
+- [docs/DESIGN.md](docs/DESIGN.md) — UI design notes
+- [docs/testing.md](docs/testing.md) — Test strategy, summary, and instructions
+- [docs/RUBRIC.md](docs/RUBRIC.md) — Permanent 3-tier verification rubric (`B1`–`B8`) for `tiered-rubric-loop`
+- [docs/JOURNEY-RUBRIC-AND-EVALS.md](docs/JOURNEY-RUBRIC-AND-EVALS.md) — Journey log, ADK eval gotchas, verification receipts, and baseline eval scores
+- [docs/blog/README.md](docs/blog/README.md) — Planned multi-part blog series outline and notes
+- [deployment/README.md](deployment/README.md) — Deployment and CI/CD documentation
 
 ## Essential Reading
 
-You should read and leverage these resources for guidance and best practices, in addition to the skills and MCP servers you have available for knowledge.
-
 | Resource | Description and Relevance |
-| -------- | ------------------------- |
-| https://docs.cloud.google.com/bigquery/docs/use-bigquery-mcp | Use the BigQuery MCP server | 
+| :--- | :--- |
+| https://docs.cloud.google.com/bigquery/docs/use-bigquery-mcp | Use the BigQuery MCP server |
 | https://adk.dev/integrations/bigquery/ | BigQuery tool for ADK |
-| https://docs.cloud.google.com/gemini-enterprise-agent-platform | Gemini Enterprise Agent Platform Overview |
 | https://adk.dev/deploy/agent-runtime | ADK with Agent Runtime |
 | https://adk.dev/deploy/agent-runtime/deploy/ | Deploying ADK agents to Agent Runtime |
-| https://docs.cloud.google.com/gemini-enterprise-agent-platform/build/runtime/quickstart-adk | Agent Runtime Quickstart |
-| https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/deploy-an-agent#from-source-files | Deploying to Agent Runtime |
-| https://docs.cloud.google.com/gemini-enterprise-agent-platform/optimize/observability/overview | Gemini Enterprise Agent Platform - Observability Overview |
-| https://docs.cloud.google.com/asset-inventory/docs/asset-inventory-overview | Google Cloud Asset Inventory overview. This provides an overview of Google Cloud Asset Inventory, and how to use it. |
-| https://docs.cloud.google.com/asset-inventory/docs/list-assets | List assets. This gives instructions for how to list assets using Google Cloud Asset Inventory. |
+| https://docs.cloud.google.com/asset-inventory/docs/asset-inventory-overview | Google Cloud Asset Inventory overview |
+| https://docs.cloud.google.com/asset-inventory/docs/list-assets | Listing assets with Google Cloud Asset Inventory |
 
-## Other Notes
+## Naming & Platform Notes
 
-- "Vertex AI" no longer exists as a product; the replacement is Gemini Enterprise Agent Platform.
-- "Vertex AI Agent Engine" is no more; the replacement is "Agent Runtime", which is a part of the Gemini Enterprise Agent Platform.
-- But APIs and Google internal resource names may still refer to legacy names, e.g. `reasoningEngine` rather than Agent Runtime. Always use the new names when creating documentation, but be mindful that we may need to use old names in API calls and certain resource definitions.
+- Use **Gemini Platform** (or **Agent Platform** in Cloud Console / agent-building contexts), **Agent Runtime**, and **Gemini Enterprise** (for the end-user workspace app) in all documentation and prose. Do not use retired names (*Vertex AI*, *Vertex AI Agent Builder*, *Agent Engine*, or *Gemini Enterprise Agent Platform*), except when referencing literal legacy API paths, env vars (e.g. `GOOGLE_GENAI_USE_VERTEXAI`), or resource names (e.g. `reasoningEngine`).
+
+## Operational & Deployment Gotchas
+
+- **Standalone `agent/uv.lock` vs root `[tool.uv.workspace]`**: Root `pyproject.toml` lists `members = ["agent"]`, so `uv lock --directory agent` updates root `uv.lock` instead of `agent/uv.lock`. However, `agents-cli deploy` pre-flight and `agent/Dockerfile` (`uv sync --frozen`) require a standalone `agent/uv.lock` matching `agent/pyproject.toml`. When updating agent dependencies, regenerate `agent/uv.lock` in an isolated scratch directory (outside the workspace) and verify `uv lock --check` before copying it back.
+- **Model & Env Synchronisation**: Keep `MODEL` / `FAST_MODEL` aligned across `.env.enc`, `agent/.env.enc`, and `deployment/terraform/vars/env.tfvars.enc` (plus their local untracked copies). Because Terraform is manual, run `make tf-plan` and `make tf-apply` after `env.tfvars` changes to propagate `vars.MODEL` and `vars.FAST_MODEL` to GitHub Actions before deploying.
+- **Active-Project Filtering & Cross-Tenant Caching**: Always union Cloud Asset Inventory `searchAllResources(..., query="state:ACTIVE")` (Org-level `roles/cloudasset.viewer`) with Cloud Resource Manager `projects.list` so the Staging/Prod app service account (which lacks Org-level `roles/browser`) does not silently drop accessible org projects. Always resolve and enforce `allowed_projects` **before** checking any global in-memory cache (`_ZOMBIE_CACHE`, `_DASHBOARD_QUERY_CACHE`, `_IN_MEMORY_BQ_CACHE`).
 
 ## Blog
 
-I want to build a multi-part blog series, which I'll post on Medium and Dev.to.
-
-### Documenting As We Go
-
-As we go, document steps taken, experience and findings in docs/blog.md. Later, I will build a Medium blog from this content. During this "as we go" phase, the blog.md does not need to be a polished article. It can be a collection of notes, code snippets, and observations. It should:
-
-- Include all the key steps we did, in the order we did them.
-- Capture notes / deep dives on these steps, any problems we faced, any lessons learned.
-- The deep dives should be comprehensive and detailed, and should include code snippets, screenshots, and other relevant information.
-- The deep dives should be added in the same sequence as the steps we took.
-
-As I build the individual blog parts, I'll pull from the main blog.md and eliminate the content blog.md as we go.
-
-You should update the `blog.md` after any significant investigations, changes or features.
-
-### Creating the Blog Articles
-
-The series should have several parts. I'm thinking:
-
-- 1. Overall Series Goals & Design
-  - The goals of the project
-  - The overall architecture
-  - The technology stack
-  - The design decisions and rationale
-  - Which APIs and MCPs we've used, and why
-  - What other APIs and MCPs could we have used?
-
-- 2. Setting up Our Dev Environment
-  - Local Dev Environment
-  - Use of Agy IDE, and Agy CLI
-  - MCPs and skills we've used for development
-  - Bootstrapping with Agents CLI
-  - Validation with ADK Web
-  - Creating a Makefile
-
-- 3. Building the Agent and API
-  - Implementation
-  - How the agent uses MCP and tools
-  - Any patterns we've used
-  - Validating with ADK Web
-  - Testing the API
-
-- 4. Building the UI with Stitch and A2UI
-  - Designing with Stitch
-  - Integrating Stitch with MCP
-  - A2UI for the Dynamic UI
-  - Rendering A2UI from React
-  - Testing the UI
-
-- 5. Deployment, Runtimes, Authentication
-  - Container images for Agent, and for UI/BFF
-  - Deploying Agent to GEAP Agent Runtime
-  - Looking at GEAP: Agent Registry, Playground
-  - Deploying UI/BFF to Cloud Run
-  - Getting Them Talking
-
-- 6. Setting up Terraform, GitOps and CI/CD
-  - Terraform for infra
-  - CI/CD pipeline with GH Actions
-  - Automated PR Reviews with Gemini
-
-- 7. Agent Observability, Evaluation, and Tuning with Gemini Enterprise Agent Platform
-
-Each part will be drafted in a separate md file under docs/blog. We're going to document in Dazbo style, but don't overdo the character. Subtle Dazbo.
+Capture significant investigations, architecture notes, and lessons learned as you go under `docs/blog/` (outline and series structure in [docs/blog/README.md](docs/blog/README.md)). Draft in Dazbo's style — subtle, practical, and experience-led.

@@ -271,14 +271,12 @@ def get_actual_dashboard_metrics(
             top_n_services = [name for name, total in sorted_services[:3] if total > 0]
 
             daily_map: dict[str, dict[str, float]] = {}
-            display_dates: dict[str, str] = {}
             for row in daily_results:
-                if hasattr(row.usage_date, "strftime"):
-                    sort_key = row.usage_date.strftime("%Y-%m-%d")
-                    display_dates[sort_key] = row.usage_date.strftime("%m/%d")
-                else:
-                    sort_key = str(row.usage_date)
-                    display_dates[sort_key] = sort_key
+                sort_key = (
+                    row.usage_date.strftime("%Y-%m-%d")
+                    if hasattr(row.usage_date, "strftime")
+                    else str(row.usage_date)
+                )
                 srv = row.service_description or "Unknown Service"
                 cost = float(row.daily_cost)
 
@@ -289,7 +287,7 @@ def get_actual_dashboard_metrics(
             sorted_dates = sorted(daily_map.keys())
             for sort_key in sorted_dates:
                 day_costs = daily_map[sort_key]
-                row_dict = {"date": display_dates[sort_key]}
+                row_dict = {"date": sort_key}
 
                 other_sum = 0.0
                 for srv, cost in day_costs.items():
