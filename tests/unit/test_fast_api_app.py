@@ -25,7 +25,8 @@ def test_get_dashboard_endpoint(mock_get_metrics):
     mock_get_metrics.return_value = mock_metrics
 
     # Test request without query parameters
-    response = client.get("/api/dashboard")
+    iap_headers = {"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"}
+    response = client.get("/api/dashboard", headers=iap_headers)
     assert response.status_code == 200
     assert response.json() == mock_metrics
     mock_get_metrics.assert_called_once_with(
@@ -35,7 +36,9 @@ def test_get_dashboard_endpoint(mock_get_metrics):
     mock_get_metrics.reset_mock()
 
     # Test request with clientDay, clientMonthDays, and days query parameters
-    response_custom = client.get("/api/dashboard?clientDay=29&clientMonthDays=31&days=14")
+    response_custom = client.get(
+        "/api/dashboard?clientDay=29&clientMonthDays=31&days=14", headers=iap_headers
+    )
     assert response_custom.status_code == 200
     assert response_custom.json() == mock_metrics
     mock_get_metrics.assert_called_once_with(
@@ -48,7 +51,10 @@ def test_get_dashboard_endpoint_exception(mock_get_metrics):
     """Verify that /api/dashboard returns fallback response on exceptions."""
     mock_get_metrics.side_effect = Exception("BigQuery connection failed")
 
-    response = client.get("/api/dashboard")
+    response = client.get(
+        "/api/dashboard",
+        headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"},
+    )
     assert response.status_code == 200
     data = response.json()
     assert data["forecast"] == 0.0
@@ -115,11 +121,125 @@ def test_chat_stream_remote(mock_model_validate, mock_vertex_client):
         {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
         clear=True,
     ):
-        response = client.post("/api/chat/stream", json={"message": "hello"})
+        response = client.post(
+            "/api/chat/stream",
+            json={"message": "hello"},
+            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"},
+        )
         assert response.status_code == 200
         content = response.text
         assert "Routing query to Gemini Enterprise Agent Runtime" in content
         assert "Hello from Remote Agent Runtime!" in content
+
+
+def test_chat_stream_remote_rejects_unauthenticated():
+    """Verify remote mode rejects /api/chat/stream requests without IAP auth header."""
+    with patch.dict(
+        "os.environ",
+        {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+        clear=True,
+    ):
+        response = client.post("/api/chat/stream", json={"message": "hello"})
+        assert response.status_code == 401
+
+
+def test_dashboard_remote_rejects_unauthenticated():
+    """Verify remote mode rejects /api/dashboard requests without IAP auth header."""
+    from bff.fast_api_app import limiter
+
+    limiter.reset()
+    with patch.dict(
+        "os.environ",
+        {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+        clear=True,
+    ):
+        response = client.get("/api/dashboard")
+        assert response.status_code == 401
+
+
+@patch("vertexai.Client")
+@patch("google.adk.events.event.Event.model_validate")
+def test_chat_stream_remote_retry_preserves_security_constraint_and_isolates_sessions(
+    mock_model_validate, mock_vertex_client
+):
+    """Verify SessionNotFoundError retries keep SECURITY CONSTRAINT and isolate remote sessions per user."""
+    from unittest.mock import MagicMock
+
+    from google.adk.errors.session_not_found_error import SessionNotFoundError
+
+    from bff.fast_api_app import AppState, limiter
+
+    limiter.reset()
+    AppState.remote_sessions.clear()
+
+    mock_event = MagicMock()
+    mock_part = MagicMock()
+    mock_part.text = "Recovered response"
+    mock_event.content.parts = [mock_part]
+    mock_event.is_final_response.return_value = False
+    mock_event.get_function_calls.return_value = []
+    mock_event.get_function_responses.return_value = []
+    mock_model_validate.return_value = mock_event
+
+    mock_client_instance = MagicMock()
+    mock_vertex_client.return_value = mock_client_instance
+    mock_engine = MagicMock()
+    mock_client_instance.agent_engines.get.return_value = mock_engine
+
+    session_counter = {"n": 0}
+    recorded_messages: list[tuple[str, str]] = []
+    first_attempt = {"done": False}
+
+    async def mock_async_create_session(**kwargs):
+        session_counter["n"] += 1
+        return {"id": f"sess-{kwargs['user_id']}-{session_counter['n']}"}
+
+    async def mock_async_stream(**kwargs):
+        recorded_messages.append((kwargs["user_id"], kwargs["message"]))
+        if kwargs["user_id"] == "user-a@example.com" and not first_attempt["done"]:
+            first_attempt["done"] = True
+            raise SessionNotFoundError("session expired")
+        yield {"content": "ok"}
+
+    mock_engine.async_create_session = mock_async_create_session
+    mock_engine.async_stream_query = mock_async_stream
+
+    with (
+        patch.dict(
+            "os.environ",
+            {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+            clear=True,
+        ),
+        patch(
+            "bff.fast_api_app.get_user_accessible_projects",
+            side_effect=lambda email: {f"proj-{email.split('@')[0]}"},
+        ),
+    ):
+        resp_a = client.post(
+            "/api/chat/stream",
+            json={"message": "check spend"},
+            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user-a@example.com"},
+        )
+        assert resp_a.status_code == 200
+        assert "Recovered response" in resp_a.text
+
+        resp_b = client.post(
+            "/api/chat/stream",
+            json={"message": "check spend"},
+            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user-b@example.com"},
+        )
+        assert resp_b.status_code == 200
+        assert "Recovered response" in resp_b.text
+
+    # Every call (including the SessionNotFoundError retry) must carry SECURITY CONSTRAINT
+    assert len(recorded_messages) == 3
+    for _, msg in recorded_messages:
+        assert "SECURITY CONSTRAINT:" in msg
+
+    # Distinct users must not share remote sessions
+    assert "user-a@example.com" not in AppState.remote_sessions
+    assert "user-b@example.com" in AppState.remote_sessions
+    assert AppState.remote_sessions["user-b@example.com"].startswith("sess-user-b@example.com-")
 
 
 def test_get_status_endpoint():
@@ -160,15 +280,37 @@ def test_rate_limiting_dashboard(mock_get_metrics):
     mock_get_metrics.return_value = {}
 
     try:
+        iap_headers = {"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"}
         # Call it 10 times (limit is 10/minute)
         for _ in range(10):
-            response = client.get("/api/dashboard")
+            response = client.get("/api/dashboard", headers=iap_headers)
             assert response.status_code == 200
 
         # The 11th call should fail with a 429
-        response_blocked = client.get("/api/dashboard")
+        response_blocked = client.get("/api/dashboard", headers=iap_headers)
         assert response_blocked.status_code == 429
         assert "rate limit exceeded" in response_blocked.json()["error"].lower()
     finally:
         # Clean up by resetting limiter
         limiter.reset()
+
+
+def test_app_state_remote_sessions_bounded_eviction():
+    """Verify AppState.set_remote_session evicts the oldest user once MAX_REMOTE_SESSIONS is exceeded."""
+    from bff.fast_api_app import AppState
+
+    original_cap = AppState.MAX_REMOTE_SESSIONS
+    AppState.remote_sessions.clear()
+    try:
+        AppState.MAX_REMOTE_SESSIONS = 2
+        AppState.set_remote_session("u1@example.com", "s1")
+        AppState.set_remote_session("u2@example.com", "s2")
+        # Refresh u1 recency so u2 becomes oldest
+        AppState.set_remote_session("u1@example.com", "s1-new")
+        AppState.set_remote_session("u3@example.com", "s3")
+
+        assert "u2@example.com" not in AppState.remote_sessions
+        assert AppState.remote_sessions == {"u1@example.com": "s1-new", "u3@example.com": "s3"}
+    finally:
+        AppState.MAX_REMOTE_SESSIONS = original_cap
+        AppState.remote_sessions.clear()

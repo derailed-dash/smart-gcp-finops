@@ -1,19 +1,44 @@
 {
   "criteria": {
-    "rubric_based_final_response_quality_v1": {
+    "rubric_based_tool_use_quality_v1": {
       "threshold": 0.8,
       "judgeModelOptions": {
-        "judgeModel": "gemini-3-flash-preview",
+        "judgeModel": "gemini-helium",
         "numSamples": 1
       },
       "rubrics": [
         {
-          "rubricId": "relevance",
-          "rubricContent": { "textProperty": "The response directly addresses the user's query." }
+          "rubric_id": "global_tool_use_valid_and_scoped",
+          "rubric_content": {
+            "text_property": "Every tool call or subagent delegation made by the agent is valid, relevant to the user's request, and avoids unnecessary multi-agent fan-out."
+          }
+        }
+      ]
+    },
+    "rubric_based_final_response_quality_v1": {
+      "threshold": 0.8,
+      "judgeModelOptions": {
+        "judgeModel": "gemini-helium",
+        "numSamples": 1
+      },
+      "rubrics": [
+        {
+          "rubric_id": "relevance",
+          "rubric_content": {
+            "text_property": "The response directly addresses the user's FinOps question without unnecessary boilerplate."
+          }
         },
         {
-          "rubricId": "helpfulness",
-          "rubricContent": { "textProperty": "The response is helpful and provides useful information." }
+          "rubric_id": "finops_grounding_and_actionability",
+          "rubric_content": {
+            "text_property": "Claims and figures in the response are consistent with the tool outputs or official documentation, disclose limitations (such as billing export latency or permission errors) where applicable, and offer actionable FinOps insight."
+          }
+        },
+        {
+          "rubric_id": "concise_structure_and_a2ui",
+          "rubric_content": {
+            "text_property": "The response is clearly structured in concise Markdown highlighting key metrics, and preserves any required json+a2ui code blocks verbatim when applicable."
+          }
         }
       ]
     }

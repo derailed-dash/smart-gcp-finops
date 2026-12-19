@@ -1,7 +1,7 @@
 """
 Description: Unit tests for the GenAI Semantic Caching engine.
-Why: Ensures high reliability, semantic accuracy, and thread-safe caching operations.
-How: Uses `pytest` and mocks the Google GenAI client to verify hit/miss and saving workflows.
+Why: Ensures high reliability, semantic accuracy, tenant isolation, and thread-safe caching operations.
+How: Uses `pytest` and mocks the Google GenAI client to verify hit/miss, isolation, error handling, and saving workflows.
 """
 
 import time
@@ -26,28 +26,51 @@ def clean_cache():
     _AGENT_QUERY_CACHE.clear()
 
 
-@pytest.mark.asyncio
-async def test_semantic_cache_hit():
-    """Verify that a semantically equivalent query triggers a cache hit and bypass."""
-    # 1. Populating the cache with a record
-    _AGENT_QUERY_CACHE["what is the billing trend?"] = (
-        time.time() + 300,
-        "Cached response text",
-    )
+def _make_ctx(
+    user_query: str,
+    user_id: str | None = "user-a@example.com",
+    allowed_projects: list[str] | None = None,
+    model_response: str | None = None,
+) -> MagicMock:
+    events = []
+    mock_user_event = MagicMock(spec=Event)
+    mock_user_event.role = "user"
+    mock_user_event.content = Content(role="user", parts=[Part(text=user_query)])
+    events.append(mock_user_event)
 
-    # 2. Creating a mock callback context with a semantically similar query in event history
-    mock_event = MagicMock(spec=Event)
-    mock_event.role = "user"
-    mock_event.content = Content(role="user", parts=[Part(text="tell me the billing trend")])
+    if model_response is not None:
+        mock_model_event = MagicMock(spec=Event)
+        mock_model_event.role = "model"
+        mock_model_event.content = Content(role="model", parts=[Part(text=model_response)])
+        events.append(mock_model_event)
 
     mock_session = MagicMock()
-    mock_session.events = [mock_event]
+    mock_session.events = events
 
     ctx = MagicMock(spec=CallbackContext)
     ctx.session = mock_session
-    ctx.state = {}
+    ctx.user_id = user_id
+    ctx.state = {"allowed_projects": ["proj-1"] if allowed_projects is None else allowed_projects}
+    return ctx
 
-    # 3. Mocking GenAI Client's response to return "what is the billing trend?" as semantic match
+
+@pytest.mark.asyncio
+async def test_semantic_cache_hit():
+    """Verify that a semantically equivalent query triggers a cache hit for the same user/scope."""
+    save_ctx = _make_ctx(
+        "what is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="Cached response text",
+    )
+    await after_agent_save_cache(save_ctx)
+
+    ctx = _make_ctx(
+        "tell me the billing trend",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
+
     mock_response = MagicMock()
     mock_response.text = "what is the billing trend?"
 
@@ -58,31 +81,26 @@ async def test_semantic_cache_hit():
         await before_agent_cache_lookup(ctx)
 
         mock_client.models.generate_content.assert_called_once()
-
-        # Verify that state holds the cached response text
         assert ctx.state.get("cached_agent_response") == "Cached response text"
 
 
 @pytest.mark.asyncio
 async def test_semantic_cache_miss():
     """Verify that a cache miss does not populate bypassed state."""
-    _AGENT_QUERY_CACHE["what is the billing trend?"] = (
-        time.time() + 300,
-        "Cached response text",
+    save_ctx = _make_ctx(
+        "what is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="Cached response text",
+    )
+    await after_agent_save_cache(save_ctx)
+
+    ctx = _make_ctx(
+        "show me zombie disks",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
     )
 
-    mock_event = MagicMock(spec=Event)
-    mock_event.role = "user"
-    mock_event.content = Content(role="user", parts=[Part(text="show me zombie disks")])
-
-    mock_session = MagicMock()
-    mock_session.events = [mock_event]
-
-    ctx = MagicMock(spec=CallbackContext)
-    ctx.session = mock_session
-    ctx.state = {}
-
-    # Mocking GenAI Client's response to return "NONE" (no semantic match)
     mock_response = MagicMock()
     mock_response.text = "NONE"
 
@@ -97,29 +115,19 @@ async def test_semantic_cache_miss():
 
 @pytest.mark.asyncio
 async def test_after_agent_save_cache():
-    """Verify that a successful turn saves its user query and model text to cache."""
-    # Mock user query event
-    mock_user_event = MagicMock(spec=Event)
-    mock_user_event.role = "user"
-    mock_user_event.content = Content(role="user", parts=[Part(text="test query")])
-
-    # Mock model response event
-    mock_model_event = MagicMock(spec=Event)
-    mock_model_event.role = "model"
-    mock_model_event.content = Content(role="model", parts=[Part(text="test response")])
-
-    mock_session = MagicMock()
-    mock_session.events = [mock_user_event, mock_model_event]
-
-    ctx = MagicMock(spec=CallbackContext)
-    ctx.session = mock_session
-    ctx.state = {}
+    """Verify that a successful turn saves its user query and model text under a scoped cache key."""
+    ctx = _make_ctx(
+        "test query",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="test response",
+    )
 
     await after_agent_save_cache(ctx)
 
-    # Check that "test query" was correctly cached
-    assert "test query" in _AGENT_QUERY_CACHE
-    expiry, response_text = _AGENT_QUERY_CACHE["test query"]
+    matching_keys = [k for k in _AGENT_QUERY_CACHE if k.endswith("::test query")]
+    assert len(matching_keys) == 1
+    expiry, response_text = _AGENT_QUERY_CACHE[matching_keys[0]]
     assert response_text == "test response"
     assert expiry > time.time()
 
@@ -127,31 +135,136 @@ async def test_after_agent_save_cache():
 @pytest.mark.asyncio
 async def test_fast_local_cache_hit():
     """Verify that an exact case-insensitive query bypasses the fast LLM call and hits cache directly."""
-    # 1. Populating the cache
-    _AGENT_QUERY_CACHE["What is the billing trend?"] = (
-        time.time() + 300,
-        "Cached response text",
+    save_ctx = _make_ctx(
+        "What is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="Cached response text",
     )
+    await after_agent_save_cache(save_ctx)
 
-    # 2. Creating a mock context with the exact query but different casing
-    mock_event = MagicMock(spec=Event)
-    mock_event.role = "user"
-    mock_event.content = Content(role="user", parts=[Part(text="  what is the billing trend?  ")])
-
-    mock_session = MagicMock()
-    mock_session.events = [mock_event]
-
-    ctx = MagicMock(spec=CallbackContext)
-    ctx.session = mock_session
-    ctx.state = {}
+    ctx = _make_ctx(
+        "  what is the billing trend?  ",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
 
     mock_client = MagicMock()
 
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
 
-        # Confirm the LLM models check was completely bypassed (not called)
+        mock_client.models.generate_content.assert_not_called()
+        assert ctx.state.get("cached_agent_response") == "Cached response text"
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_isolated_across_users():
+    """Verify cached responses are never shared across different users or project scopes."""
+    save_ctx = _make_ctx(
+        "what is our total spend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-secret"],
+        model_response="Secret spend for User A",
+    )
+    await after_agent_save_cache(save_ctx)
+
+    # Different user
+    ctx_other_user = _make_ctx(
+        "what is our total spend?",
+        user_id="user-b@example.com",
+        allowed_projects=["proj-secret"],
+    )
+    # Same user, different project scope
+    ctx_other_scope = _make_ctx(
+        "what is our total spend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-other"],
+    )
+
+    mock_client = MagicMock()
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(ctx_other_user)
+        await before_agent_cache_lookup(ctx_other_scope)
+
+        mock_client.models.generate_content.assert_not_called()
+        assert "cached_agent_response" not in ctx_other_user.state
+        assert "cached_agent_response" not in ctx_other_scope.state
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_skips_unauthenticated_and_zero_projects():
+    """Verify cache lookup and save are skipped when user_id is missing or allowed_projects is empty."""
+    unauth_ctx = _make_ctx("hello", user_id=None, allowed_projects=["proj-1"], model_response="hi")
+    zero_proj_ctx = _make_ctx(
+        "hello", user_id="user-a@example.com", allowed_projects=[], model_response="hi"
+    )
+
+    await after_agent_save_cache(unauth_ctx)
+    await after_agent_save_cache(zero_proj_ctx)
+    assert len(_AGENT_QUERY_CACHE) == 0
+
+    mock_client = MagicMock()
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(unauth_ctx)
+        await before_agent_cache_lookup(zero_proj_ctx)
         mock_client.models.generate_content.assert_not_called()
 
-        # Confirm we successfully hit the local cache
-        assert ctx.state.get("cached_agent_response") == "Cached response text"
+
+@pytest.mark.asyncio
+async def test_semantic_cache_handles_llm_exception_gracefully():
+    """Verify LLM exceptions during semantic cache lookup do not crash the runner."""
+    save_ctx = _make_ctx(
+        "what is the billing trend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="Cached response text",
+    )
+    await after_agent_save_cache(save_ctx)
+
+    ctx = _make_ctx(
+        "tell me about spend trends",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = RuntimeError("API unavailable")
+
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(ctx)
+
+    assert "cached_agent_response" not in ctx.state
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_purges_expired_entries():
+    """Verify expired cache entries are purged and treated as a miss."""
+    expired_key = "user-a@example.com|proj-1::old query"
+    _AGENT_QUERY_CACHE[expired_key] = (time.time() - 10, "stale response")
+
+    ctx = _make_ctx(
+        "old query",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
+
+    mock_client = MagicMock()
+    with patch("finops_agent.agent.genai_client", mock_client):
+        await before_agent_cache_lookup(ctx)
+
+    assert expired_key not in _AGENT_QUERY_CACHE
+    assert "cached_agent_response" not in ctx.state
+
+
+@pytest.mark.asyncio
+async def test_after_agent_save_cache_skips_error_responses():
+    """Verify transient tool/access error responses are never stored in the query cache."""
+    err_ctx = _make_ctx(
+        "what is my spend?",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+        model_response="❌ Cost Analysis Execution Error: tool timed out.",
+    )
+    await after_agent_save_cache(err_ctx)
+    assert len(_AGENT_QUERY_CACHE) == 0

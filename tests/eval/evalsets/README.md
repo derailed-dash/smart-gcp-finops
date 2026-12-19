@@ -1,80 +1,43 @@
 # Evaluation Sets
 
-This directory contains evaluation sets for testing agent behavior using `adk eval`.
+This directory contains evaluation sets for testing FinSavant's multi-agent behaviour using `adk eval`.
 
 ## Running Evaluations
 
 ```bash
-# Run default evalset
+# Run default FinOps scenarios evalset (with detailed per-case output)
 make eval
 
-# Run specific evalset
-make eval EVALSET=tests/eval/evalsets/custom.evalset.json
+# Run a specific evalset
+make eval EVALSET=tests/eval/evalsets/finops_scenarios.evalset.json
+
+# Run a single eval case (ADK colon-suffix selector)
+make eval EVALSET=tests/eval/evalsets/finops_scenarios.evalset.json:spend_30d_and_forecast
 
 # Run all evalsets
 make eval-all
 ```
 
-## Evalset Format
+> **Note:** `make eval` invokes `adk eval` against the eval-only shim [`tests/eval/finops_eval_agent/__init__.py`](../finops_eval_agent/__init__.py), which exposes `finops_agent.agent.root_agent` without altering production `agent/finops_agent/__init__.py`.
 
-Each `.evalset.json` follows the ADK evaluation format:
+## Included Evalsets
 
-```json
-{
-  "eval_set_id": "unique_id",
-  "name": "Human-readable name",
-  "description": "What this evalset tests",
-  "eval_cases": [
-    {
-      "eval_id": "case_id",
-      "conversation": [
-        {
-          "user_content": {
-            "parts": [{"text": "User message"}]
-          },
-          "intermediate_data": {
-            "tool_uses": [
-              {"name": "tool_name", "args": {"param": "value"}}
-            ]
-          }
-        }
-      ],
-      "session_input": {
-        "app_name": "app_name",
-        "user_id": "test_user",
-        "state": {}
-      }
-    }
-  ]
-}
-```
-
-## Key Fields
-
-- `eval_cases`: Array of test scenarios
-- `conversation`: Sequence of user messages
-- `intermediate_data.tool_uses`: Expected tool calls (for trajectory matching)
-- `session_input`: Initial session state
+- **`finops_scenarios.evalset.json`**: Default FinOps suite covering all 5 specialist subagents (`billing_explorer`, `root_cause_analyst`, `infrastructure_auditor`, `cloud_advisor`, `knowledge_assistant`) plus a selective-routing check (`selective_routing_no_fanout`). Uses `"user_id": "test_user"` so [`project_discovery.py`](../../../agent/finops_agent/app_utils/project_discovery.py) maps to `LOCAL_DEVELOPER_EMAIL` from your `.env`.
+- **`basic.evalset.json`**: Original scaffold smoke-test evalset retained for reference.
 
 ## Evaluation Metrics
 
-ADK eval measures:
+Configured in [`tests/eval/eval_config.json`](../eval_config.json):
 
-- **tool_trajectory_avg_score**: Are the correct tools called in the right order?
-- **response_match_score**: How similar is the response to expected output?
+- **`rubric_based_tool_use_quality_v1`** (`threshold: 0.8`, judge: `gemini-helium`): Evaluates subagent delegation and tool selection using per-case `TOOL_USE_QUALITY` rubrics without brittle exact-dict `args` matching (required because `mode="task"` subagents take free-text `request` prompts).
+- **`rubric_based_final_response_quality_v1`** (`threshold: 0.8`, judge: `gemini-helium`): Evaluates final response quality, FinOps grounding, latency disclosure, citations, concise Markdown structure, and `json+a2ui` block preservation.
 
-## Creating Custom Evalsets
+## Adding Custom Eval Cases
 
-1. Copy `basic.evalset.json` as a template
-2. Add cases based on your `DESIGN_SPEC.md` scenarios
-3. Include expected tool calls for capability tests
-4. Run `make eval EVALSET=your_evalset.json`
+1. Add a new entry to `finops_scenarios.evalset.json` (or copy it to a new `*.evalset.json` file).
+2. Set `"app_name": "finops_eval_agent"` and `"user_id": "test_user"` inside `session_input`.
+3. Define case-specific `rubrics` with unique `rubric_id` values (never duplicate an ID from `eval_config.json`) and `"type"` set to `"TOOL_USE_QUALITY"` or `"FINAL_RESPONSE_QUALITY"`.
+4. Avoid hardcoding personal emails, credentials, or GCP project IDs in tracked eval files.
+5. Run `make eval EVALSET=tests/eval/evalsets/<file>.evalset.json`.
 
-## Tips
-
-- Start with 3-5 representative cases
-- Include both happy path and edge cases
-- Test each core capability from DESIGN_SPEC.md
-- Add cases when you find bugs in production
-
-See [ADK documentation](https://google.github.io/adk-docs/) for advanced evaluation options.
+See [docs/testing.md](../../../docs/testing.md) and [docs/RUBRIC.md](../../../docs/RUBRIC.md) for the broader testing and 3-tier rubric verification strategy.

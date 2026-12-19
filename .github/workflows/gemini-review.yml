@@ -11,6 +11,7 @@ on:
       - 'frontend/**'
       - 'scripts/**'
       - 'tests/**'
+      - 'deployment/**'
       - 'pyproject.toml'
       - 'README.md'
       - 'Makefile'
@@ -20,9 +21,9 @@ on:
 
 jobs:
   review:
-    # Run on PR updates, OR on issue comment starting with /gemini-review by repo owners/members
+    # Run on internal PR updates (same repo), OR on issue comment starting with /gemini-review by repo owners/members
     if: |
-      github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (
         github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
@@ -30,25 +31,41 @@ jobs:
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
       )
     runs-on: ubuntu-latest
+
+    concurrency:
+      group: gemini-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+
     permissions:
       contents: read
       pull-requests: write
       issues: write
       statuses: write
       checks: write
+      id-token: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Automatically checks out the head ref for PR events,
           # and pulls the PR head branch for comment-based triggers
           ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}'
+          service_account: '${{ secrets.GCP_SERVICE_ACCOUNT }}'
 
       - name: Run Gemini Review Action
         uses: derailed-dash/gemini-review-action@v1
+        env:
+          GOOGLE_GENAI_USE_VERTEXAI: 'True'
+          GOOGLE_CLOUD_PROJECT: ${{ vars.CICD_PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: 'global'
         with:
-          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           gemini_model: 'gemini-helium'
           persona: 'dazbo'

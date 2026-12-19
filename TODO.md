@@ -85,5 +85,6 @@
 [x] n-day review is not updating the graph
 [x] Perform ADK best practices review
 [x] Make tools multi-threaded
-[ ] Introduce ADK-based evaluation, including trajectory.
+[x] Introduce ADK-based evaluation, including rubric-based tool-use and response quality (`tests/eval/evalsets/finops_scenarios.evalset.json`).
+[x] Introduce 3-tier verification rubric (`docs/RUBRIC.md`).
 [ ] (Future Phase) Implement Dynamic Server-Side Chart Rendering (PNG) for text-centric channels like Gemini Enterprise

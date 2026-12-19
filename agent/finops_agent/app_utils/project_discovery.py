@@ -13,6 +13,7 @@ How:
 """
 
 import logging
+import os
 import threading
 import time
 
@@ -46,8 +47,11 @@ class ProjectDiscoveryManager:
         if not user_email:
             return set()
 
-        # Map local CLI/ADK test user to the developer's email for local testing
-        if user_email in ("cli-user", "test_user") or user_email.startswith("test_user"):
+        # Map local CLI/ADK test user to the developer's email strictly in local dev mode
+        is_remote_runtime = bool(os.getenv("K_SERVICE") or os.getenv("AGENT_RUNTIME_ID"))
+        if not is_remote_runtime and (
+            user_email in ("cli-user", "test_user") or user_email.startswith("test_user")
+        ):
             logger.info(
                 "Mapping local CLI user '%s' to developer email: %s",
                 user_email,

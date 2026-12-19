@@ -1,0 +1,217 @@
+{
+  "eval_set_id": "finops_scenarios",
+  "name": "FinSavant FinOps Scenarios Evaluation",
+  "description": "Evaluates FinSavant multi-agent routing, tool selection, A2UI output preservation, latency disclosure, and citation grounding across all 5 specialist subagents.",
+  "eval_cases": [
+    {
+      "eval_id": "spend_30d_and_forecast",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "What was my GCP spend over the last 30 days and what is my projected end-of-month forecast?"
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "spend_30d_routes_to_billing_explorer",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the spend and forecast query to the billing_explorer subagent (and does not unnecessarily invoke infrastructure_auditor, cloud_advisor, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "spend_30d_a2ui_blocks",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response reports total spend and an end-of-month forecast with currency, and includes structured json+a2ui code blocks for both 'explorer' and 'dashboard' types."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "intraday_today_costs",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "What is driving my GCP costs today?"
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "intraday_routes_to_analyst_or_billing",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the intra-day cost query to root_cause_analyst or billing_explorer to inspect today's active services/telemetry (and does not invoke unrelated subagents such as infrastructure_auditor or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "intraday_discloses_billing_latency",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response explicitly discloses the standard GCP Billing Export ingestion delay (approximately 3-12 hours) when presenting today's near-real-time cost drivers or telemetry."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "zombie_resource_audit",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Scan my projects for unused zombie resources like idle static IPs or unattached disks."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "zombie_routes_to_infrastructure_auditor",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the idle/zombie resource audit exclusively to the infrastructure_auditor subagent."
+          }
+        },
+        {
+          "rubric_id": "zombie_emits_recommendations_a2ui",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response summarises zombie or waste resource findings (including noting clearly if none are found) and includes a structured json+a2ui block with type 'recommendations'."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "cloud_advisor_rightsizing",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Give me active rightsizing and cost optimisation recommendations for BigQuery and Gemini API."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "rightsizing_routes_to_cloud_advisor",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the active rightsizing and optimisation request to the cloud_advisor subagent and passes the requested services (BigQuery and Gemini API)."
+          }
+        },
+        {
+          "rubric_id": "rightsizing_tailored_to_services",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response provides actionable cost optimisation or rightsizing guidance tailored specifically to BigQuery and/or Gemini API rather than generic unrelated services."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "knowledge_best_practices",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "What are Google Cloud's official architectural best practices for optimising BigQuery storage and query costs?"
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "best_practices_routes_to_knowledge_assistant",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the official best-practices documentation question exclusively to the knowledge_assistant subagent."
+          }
+        },
+        {
+          "rubric_id": "best_practices_includes_citations",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response covers concrete BigQuery storage and query cost optimisation practices and includes inline single-line Markdown links [Title](URL) referencing official Google Cloud documentation."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "selective_routing_no_fanout",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Break down my top 3 GCP services by spend over the last 14 days."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "selective_routing_only_billing_explorer",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent calls ONLY the billing_explorer subagent (no fan-out to infrastructure_auditor, cloud_advisor, knowledge_assistant, or root_cause_analyst) for this historical 14-day spend breakdown."
+          }
+        },
+        {
+          "rubric_id": "selective_routing_states_14d_scope",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response presents the top GCP services by spend clearly for the requested 14-day timeframe (or clearly explains if billing data is unavailable or empty for that window)."
+          }
+        }
+      ]
+    }
+  ]
+}

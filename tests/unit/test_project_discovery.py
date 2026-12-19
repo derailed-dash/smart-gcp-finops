@@ -104,7 +104,7 @@ def test_get_user_accessible_projects_org(mock_settings, mock_get_service):
     }
     mock_service.v1().searchAllIamPolicies_next.return_value = None
 
-    projects = get_user_accessible_projects("test-user@dazbo.co.uk")
+    projects = get_user_accessible_projects("test-user@example.com")
     assert projects == {"allowed-project-1", "allowed-project-2"}
 
 
@@ -135,10 +135,10 @@ def test_get_user_accessible_projects_standalone(
     # Configure getIamPolicy responses:
     # User has access to proj-a, but not proj-b
     mock_policy_a = {
-        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@dazbo.co.uk"]}]
+        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@example.com"]}]
     }
     mock_policy_b = {
-        "bindings": [{"role": "roles/viewer", "members": ["user:some-other-user@dazbo.co.uk"]}]
+        "bindings": [{"role": "roles/viewer", "members": ["user:some-other-user@example.com"]}]
     }
 
     def get_iam_policy_side_effect(resource):
@@ -151,7 +151,7 @@ def test_get_user_accessible_projects_standalone(
 
     mock_service.projects().getIamPolicy.side_effect = get_iam_policy_side_effect
 
-    projects = get_user_accessible_projects("test-user@dazbo.co.uk")
+    projects = get_user_accessible_projects("test-user@example.com")
     assert projects == {"proj-a"}
 
 
@@ -172,7 +172,7 @@ def test_get_user_accessible_projects_cli_user(
     _USER_PROJECTS_CACHE.clear()
     mock_settings.google_cloud_organization = None
     mock_settings.google_cloud_billing_account = "012345-ABCDEF-012345"
-    mock_settings.local_developer_email = "test-user@dazbo.co.uk"
+    mock_settings.local_developer_email = "test-user@example.com"
 
     mock_list_billing.return_value = ["proj-a"]
 
@@ -180,12 +180,17 @@ def test_get_user_accessible_projects_cli_user(
     mock_get_service.return_value = mock_service
 
     mock_policy_a = {
-        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@dazbo.co.uk"]}]
+        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@example.com"]}]
     }
     mock_service.projects().getIamPolicy().execute.return_value = mock_policy_a
 
-    projects = get_user_accessible_projects("cli-user")
+    with patch.dict("os.environ", {"K_SERVICE": "", "AGENT_RUNTIME_ID": ""}):
+        projects = get_user_accessible_projects("cli-user")
     assert projects == {"proj-a"}
+
+    _USER_PROJECTS_CACHE.clear()
+    with patch.dict("os.environ", {"AGENT_RUNTIME_ID": "projects/123/locations/eu/engines/456"}):
+        assert get_user_accessible_projects("cli-user") == set()
 
 
 @patch("finops_agent.app_utils.project_discovery._get_asset_v1_client")
@@ -248,10 +253,10 @@ def test_get_user_accessible_projects_includes_orgless_and_filters_deleted(
 
     # Mock getIamPolicy for billing-linked project check
     mock_crm_service.projects().getIamPolicy().execute.return_value = {
-        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@dazbo.co.uk"]}]
+        "bindings": [{"role": "roles/viewer", "members": ["user:test-user@example.com"]}]
     }
 
-    projects = get_user_accessible_projects("test-user@dazbo.co.uk")
+    projects = get_user_accessible_projects("test-user@example.com")
 
     # Verify: active-org-project and active-orgless-project must be included
     assert "active-org-project" in projects

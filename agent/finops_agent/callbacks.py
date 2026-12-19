@@ -39,9 +39,26 @@ _AGENT_CACHE_LOCK = agent_query_cache_manager.cache_lock
 AGENT_CACHE_TTL = 300  # 5 minutes
 
 
+def _get_cache_scope(ctx: CallbackContext) -> str | None:
+    """Returns a tenant/scope prefix for cache isolation, or None if caching is disallowed."""
+    user_email = ctx.user_id
+    if not user_email:
+        return None
+    allowed_projects = ctx.state.get("allowed_projects")
+    if allowed_projects is not None and len(allowed_projects) == 0:
+        return None
+    projects_key = ",".join(sorted(str(p) for p in (allowed_projects or [])))
+    return f"{user_email}|{projects_key}"
+
+
 async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs) -> None:
     """Uses a fast model to verify semantic query equivalence, skipping main agent execution on a match."""
     ctx = callback_context
+
+    scope = _get_cache_scope(ctx)
+    if scope is None:
+        return
+    scope_prefix = f"{scope}::"
 
     user_query = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
@@ -64,7 +81,7 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
         return
 
     now = time.time()
-    active_keys = []
+    active_queries: dict[str, str] = {}
     with agent_query_cache_manager.cache_lock:
         expired_keys = [
             k for k, (expiry, _) in agent_query_cache_manager.query_cache.items() if now > expiry
@@ -72,27 +89,28 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
         for ek in expired_keys:
             del agent_query_cache_manager.query_cache[ek]
 
-        active_keys = list(agent_query_cache_manager.query_cache.keys())
+        for full_key in agent_query_cache_manager.query_cache:
+            if full_key.startswith(scope_prefix):
+                active_queries[full_key[len(scope_prefix) :]] = full_key
 
-    if not active_keys:
+    if not active_queries:
         return
 
     normalised_user = " ".join(user_query.strip().lower().split())
-    local_match = None
-    with agent_query_cache_manager.cache_lock:
-        for k in active_keys:
-            if " ".join(k.strip().lower().split()) == normalised_user:
-                local_match = k
-                break
+    local_match_full_key = None
+    for raw_query, full_key in active_queries.items():
+        if " ".join(raw_query.strip().lower().split()) == normalised_user:
+            local_match_full_key = full_key
+            break
 
-    if local_match:
+    if local_match_full_key:
         with agent_query_cache_manager.cache_lock:
-            if local_match in agent_query_cache_manager.query_cache:
-                _, cached_text = agent_query_cache_manager.query_cache[local_match]
+            if local_match_full_key in agent_query_cache_manager.query_cache:
+                _, cached_text = agent_query_cache_manager.query_cache[local_match_full_key]
                 logger.debug(
                     "🎯 Fast Local Cache HIT! Matched exact query '%s' to cached key '%s'",
                     user_query,
-                    local_match,
+                    local_match_full_key,
                 )
                 ctx.state["cached_agent_response"] = cached_text
                 return
@@ -112,22 +130,28 @@ If no match exists, reply with 'NONE'. Do not include any other text or reasonin
 User Query: "{user_query}"
 
 Cached Queries List:
-{chr(10).join(f"- {k}" for k in active_keys)}
+{chr(10).join(f"- {q}" for q in active_queries)}
 """
         response = client.models.generate_content(
             model=settings.fast_model,
             contents=prompt,
         )
 
-        matched_key = response.text.strip() if response.text else "NONE"
-        matched_key = matched_key.strip("`'\" \n\r")
+        matched_query = response.text.strip() if response.text else "NONE"
+        matched_query = matched_query.strip("`'\" \n\r")
+        matched_full_key = active_queries.get(matched_query)
+        cached_text = None
+        if matched_full_key:
+            with agent_query_cache_manager.cache_lock:
+                cached_entry = agent_query_cache_manager.query_cache.get(matched_full_key)
+                if cached_entry is not None:
+                    _, cached_text = cached_entry
 
-        if matched_key in agent_query_cache_manager.query_cache:
-            _, cached_text = agent_query_cache_manager.query_cache[matched_key]
+        if matched_full_key and cached_text is not None:
             logger.debug(
                 "🎯 Semantic Cache HIT! Matched '%s' to cached key '%s'",
                 user_query,
-                matched_key,
+                matched_full_key,
             )
 
             ctx.state["cached_agent_response"] = cached_text
@@ -135,7 +159,7 @@ Cached Queries List:
             logger.debug(
                 "⚡ Cache Miss. No semantic equivalence found for: '%s' (LLM replied: '%s')",
                 user_query,
-                matched_key,
+                matched_query,
             )
 
     except Exception as e:
@@ -147,6 +171,15 @@ class DefensiveToolErrorPlugin(BasePlugin):
 
     def __init__(self, name: str = "defensive_tool_error_plugin"):
         super().__init__(name)
+
+    async def before_tool_callback(
+        self,
+        *,
+        tool: BaseTool,
+        tool_args: dict[str, Any],
+        tool_context: ToolContext,
+    ) -> dict[str, Any] | None:
+        return before_tool_check_limit(tool, tool_args, tool_context)
 
     async def on_tool_error_callback(
         self,
@@ -163,9 +196,9 @@ class DefensiveToolErrorPlugin(BasePlugin):
         )
         if tool.name == "detect_anomalies":
             logger.info(
-                "Gracefully handling detect_anomalies failure by returning empty anomalies list."
+                "Gracefully handling detect_anomalies failure by returning empty anomalies dict."
             )
-            return []
+            return {"anomalies": []}
 
         # Store error info in session state so before_model_bypass can intercept the next turn
         tool_context.state["last_tool_error"] = {
@@ -263,15 +296,7 @@ async def before_model_bypass(
 ) -> LlmResponse | None:
     ctx = callback_context
 
-    # 1. Turn-level Cache lookup bypass
-    if "cached_agent_response" in ctx.state:
-        logger.debug("Bypassing ADK LLM call using cached agent response.")
-        cached_msg = ctx.state["cached_agent_response"]
-        part = types.Part(text=cached_msg)
-        content = types.Content(role="model", parts=[part])
-        return LlmResponse(content=content)
-
-    # 2. Defensive check: Authentication
+    # 1. Defensive check: Authentication (MUST precede cache bypass)
     user_email = ctx.user_id
     if not user_email:
         logger.warning("Access denied inside before_model_bypass: missing user_id.")
@@ -280,7 +305,7 @@ async def before_model_bypass(
         content = types.Content(role="model", parts=[part])
         return LlmResponse(content=content)
 
-    # 3. Defensive check: Authorization (No projects linked or allowed)
+    # 2. Defensive check: Authorization (No projects linked or allowed)
     allowed_projects = ctx.state.get("allowed_projects")
     if allowed_projects is not None and len(allowed_projects) == 0:
         logger.warning(
@@ -296,7 +321,7 @@ async def before_model_bypass(
         content = types.Content(role="model", parts=[part])
         return LlmResponse(content=content)
 
-    # 4. Defensive check: Graceful halt on tool error
+    # 3. Defensive check: Graceful halt on tool error
     if "last_tool_error" in ctx.state:
         error_info = ctx.state["last_tool_error"]
         del ctx.state["last_tool_error"]
@@ -313,33 +338,42 @@ async def before_model_bypass(
         content = types.Content(role="model", parts=[part])
         return LlmResponse(content=content)
 
-    # 5. Coordinator bypass: check if subagent response is consolidated or directly in history
+    # 4. Turn-level Cache lookup bypass (after auth & error guards)
+    if "cached_agent_response" in ctx.state:
+        logger.debug("Bypassing ADK LLM call using cached agent response.")
+        cached_msg = ctx.state["cached_agent_response"]
+        part = types.Part(text=cached_msg)
+        content = types.Content(role="model", parts=[part])
+        return LlmResponse(content=content)
+
+    # 5. Coordinator bypass: check if subagent response(s) are consolidated or directly in history
     if ctx.agent_name == "root_agent" and ctx.session and ctx.session.events:
         last_ev = ctx.session.events[-1]
 
-        # Scenario A: Check if consolidated directly into the user event
+        # Scenario A: Collect ALL consolidated subagent parts so no json+a2ui block is dropped
         if getattr(last_ev, "role", None) == "user" and last_ev.content and last_ev.content.parts:
+            marker = "' returned result:\n"
+            consolidated_results: list[str] = []
             for part in last_ev.content.parts:
-                if (
-                    part.text
-                    and "[Context: Subagent '" in part.text
-                    and "' returned result:\n" in part.text
-                ):
-                    marker = "' returned result:\n"
+                if part.text and "[Context: Subagent '" in part.text and marker in part.text:
                     idx = part.text.find(marker)
                     if idx != -1:
                         res_text = part.text[idx + len(marker) :]
                         if res_text.endswith("]"):
                             res_text = res_text[:-1]
                         if res_text.strip():
-                            logger.info(
-                                "Bypassing root_agent model call; passing through consolidated subagent response directly."
-                            )
-                            new_part = types.Part(text=res_text)
-                            content = types.Content(role="model", parts=[new_part])
-                            return LlmResponse(content=content)
+                            consolidated_results.append(res_text)
+            if consolidated_results:
+                logger.info(
+                    "Bypassing root_agent model call; passing through %d consolidated subagent response(s) directly.",
+                    len(consolidated_results),
+                )
+                combined_text = "\n\n".join(consolidated_results)
+                new_part = types.Part(text=combined_text)
+                content = types.Content(role="model", parts=[new_part])
+                return LlmResponse(content=content)
 
-        # Scenario B: Check if there's a subagent response event in the history
+        # Scenario B: Collect ALL subagent response entries in the last event
         resps = []
         if hasattr(last_ev, "get_function_responses"):
             resps = last_ev.get_function_responses()
@@ -354,13 +388,18 @@ async def before_model_bypass(
             "root_cause_analyst",
         }
         if resps and any(r.name in subagent_names for r in resps):
+            subagent_results: list[str] = []
+            subagent_labels: list[str] = []
             for r in resps:
                 if r.name in subagent_names:
                     resp_val = r.response
                     result_text = ""
                     if isinstance(resp_val, dict):
                         result_text = (
-                            resp_val.get("result") or resp_val.get("output") or str(resp_val)
+                            resp_val.get("task_result")
+                            or resp_val.get("result")
+                            or resp_val.get("output")
+                            or str(resp_val)
                         )
                     elif isinstance(resp_val, str):
                         result_text = resp_val
@@ -368,13 +407,18 @@ async def before_model_bypass(
                         result_text = str(resp_val)
 
                     if result_text:
-                        logger.info(
-                            "Bypassing root_agent model call; passing through subagent '%s' response directly.",
-                            r.name,
-                        )
-                        new_part = types.Part(text=result_text)
-                        content = types.Content(role="model", parts=[new_part])
-                        return LlmResponse(content=content)
+                        subagent_results.append(result_text)
+                        subagent_labels.append(r.name)
+
+            if subagent_results:
+                logger.info(
+                    "Bypassing root_agent model call; passing through subagent response(s) directly: %s",
+                    ", ".join(subagent_labels),
+                )
+                combined_text = "\n\n".join(subagent_results)
+                new_part = types.Part(text=combined_text)
+                content = types.Content(role="model", parts=[new_part])
+                return LlmResponse(content=content)
 
     return None
 
@@ -382,9 +426,13 @@ async def before_model_bypass(
 async def after_agent_save_cache(
     callback_context: CallbackContext, **kwargs
 ) -> types.Content | None:
-    """Saves the final agent text response to the query cache for future turn-level caching."""
+    """Saves the final agent text response to the scoped query cache for future turn-level caching."""
     ctx = callback_context
     if "cached_agent_response" in ctx.state:
+        return None
+
+    scope = _get_cache_scope(ctx)
+    if scope is None:
         return None
 
     user_query = ""
@@ -419,21 +467,20 @@ async def after_agent_save_cache(
                     )
                     break
 
-    if user_query and final_text:
+    if user_query and final_text and not final_text.lstrip().startswith("❌"):
         now = time.time()
+        scoped_key = f"{scope}::{user_query.strip()}"
         with agent_query_cache_manager.cache_lock:
-            agent_query_cache_manager.query_cache[user_query.strip()] = (
+            agent_query_cache_manager.query_cache[scoped_key] = (
                 now + AGENT_CACHE_TTL,
                 final_text,
             )
-        logger.debug("Saved agent response to ADK cache for query: %s", user_query)
+        logger.debug("Saved agent response to ADK cache for key: %s", scoped_key)
 
     return None
 
 
-async def before_agent_reset_tool_call_counter(
-    callback_context: CallbackContext, **kwargs
-) -> None:
+async def before_agent_reset_tool_call_counter(callback_context: CallbackContext, **kwargs) -> None:
     """Resets the tool call counter in session state at the start of each turn."""
     callback_context.state["_turn_tool_call_count"] = 0
 
@@ -462,8 +509,15 @@ async def before_agent_discover_projects(callback_context: CallbackContext, **kw
             state["allowed_projects"] = []
 
 
-def before_tool_check_limit(tool: Any, args: dict[str, Any], tool_context: Any) -> None:
-    """Defensive callback to count and limit tool calls in a single turn to prevent runaways."""
+def before_tool_check_limit(
+    tool: Any, args: dict[str, Any], tool_context: Any
+) -> dict[str, Any] | None:
+    """Defensive callback to count and limit tool calls in a single turn to prevent runaways.
+
+    Returns an error payload and records ``last_tool_error`` in session state rather than
+    raising, because ``before_tool_callback`` executes outside ADK's ``on_tool_error_callback``
+    handler.
+    """
     count = tool_context.state.get("_turn_tool_call_count", 0) + 1
     tool_context.state["_turn_tool_call_count"] = count
     logger.debug(
@@ -473,11 +527,28 @@ def before_tool_check_limit(tool: Any, args: dict[str, Any], tool_context: Any) 
         args,
     )
     if count > settings.max_tool_calls_per_turn:
-        logger.error(
-            "Defensive stop triggered: Tool call count exceeded limit of %d!",
-            settings.max_tool_calls_per_turn,
+        error_msg = (
+            f"Defensive stop: tool call count exceeded limit of "
+            f"{settings.max_tool_calls_per_turn} in a single turn."
         )
-        raise RuntimeError("Defensive stop: too many tool calls executed in a single turn.")
+        logger.error(error_msg)
+        tool_context.state["last_tool_error"] = {
+            "tool": tool.name,
+            "error": error_msg,
+        }
+        return {"error": error_msg}
+    return None
+
+
+def _has_function_responses(ev: Any) -> bool:
+    """Returns True when an event carries tool/subagent function_response parts."""
+    if hasattr(ev, "get_function_responses") and ev.get_function_responses():
+        return True
+    content = getattr(ev, "content", None)
+    parts = getattr(content, "parts", None) if content else None
+    if parts:
+        return any(getattr(p, "function_response", None) for p in parts)
+    return False
 
 
 async def before_agent_clean_history(callback_context: CallbackContext, **kwargs) -> None:
@@ -503,8 +574,8 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
 
     last_event = events[-1]
 
-    # CASE 1: Start of a new user turn -> Clean up previous turns
-    if getattr(last_event, "role", None) == "user":
+    # CASE 1: Start of a new user turn (exclude role="user" tool/subagent response events)
+    if getattr(last_event, "role", None) == "user" and not _has_function_responses(last_event):
         cleaned_events = []
         for i, ev in enumerate(events):
             # Always keep the last event (new user prompt)
@@ -599,45 +670,41 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
             final_cleaned.append(ev)
             continue
 
-        # Check if it's a subagent response
+        # Check if it contains one or more subagent responses
         resps = ev.get_function_responses() if hasattr(ev, "get_function_responses") else []
         if not resps and ev.content and ev.content.parts:
             resps = [p.function_response for p in ev.content.parts if p.function_response]
 
-        is_subagent_resp = False
-        subagent_name = None
-        resp_data = None
-        for resp in resps:
-            r_name = getattr(resp, "name", None)
-            if r_name in subagent_names:
-                is_subagent_resp = True
-                subagent_name = r_name
-                resp_data = getattr(resp, "response", {})
-                break
+        matched_subagent_resps = [
+            (getattr(resp, "name", None), getattr(resp, "response", {}))
+            for resp in resps
+            if getattr(resp, "name", None) in subagent_names
+        ]
 
-        if is_subagent_resp and subagent_name:
-            # Extract task result markdown
-            result_text = ""
-            if isinstance(resp_data, dict):
-                result_text = (
-                    resp_data.get("task_result") or resp_data.get("result") or str(resp_data)
-                )
-            else:
-                result_text = str(resp_data)
-
-            # Consolidate directly into the preceding user prompt
+        if matched_subagent_resps:
             if current_user_ev and current_user_ev.content:
                 if not current_user_ev.content.parts:
                     current_user_ev.content.parts = []
-                current_user_ev.content.parts.append(
-                    types.Part(
-                        text=f"\n\n[Context: Subagent '{subagent_name}' returned result:\n{result_text}]"
+                for subagent_name, resp_data in matched_subagent_resps:
+                    if isinstance(resp_data, dict):
+                        result_text = (
+                            resp_data.get("task_result")
+                            or resp_data.get("result")
+                            or resp_data.get("output")
+                            or str(resp_data)
+                        )
+                    else:
+                        result_text = str(resp_data)
+
+                    current_user_ev.content.parts.append(
+                        types.Part(
+                            text=f"\n\n[Context: Subagent '{subagent_name}' returned result:\n{result_text}]"
+                        )
                     )
-                )
-                logger.debug(
-                    "Consolidated subagent '%s' result directly into user prompt event.",
-                    subagent_name,
-                )
+                    logger.debug(
+                        "Consolidated subagent '%s' result directly into user prompt event.",
+                        subagent_name,
+                    )
             else:
                 logger.warning(
                     "Could not find preceding user event to consolidate subagent response."

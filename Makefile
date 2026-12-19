@@ -215,13 +215,14 @@ test-ui:
 # ==============================================================================
 
 # Run agent evaluation using ADK eval
-# Usage: make eval [EVALSET=tests/eval/evalsets/basic.evalset.json] [EVAL_CONFIG=tests/eval/eval_config.json]
+# Usage: make eval [EVALSET=tests/eval/evalsets/finops_scenarios.evalset.json] [EVAL_CONFIG=tests/eval/eval_config.json]
 eval:
 	@echo "==============================================================================="
 	@echo "| Running Agent Evaluation                                                    |"
 	@echo "==============================================================================="
 	uv sync --dev --extra eval
-	uv run adk eval ./agent $${EVALSET:-tests/eval/evalsets/basic.evalset.json} \
+	AGENT_RUNTIME_ID="" PYTHONPATH=agent uv run adk eval tests/eval/finops_eval_agent $${EVALSET:-tests/eval/evalsets/finops_scenarios.evalset.json} \
+		--print_detailed_results \
 		$(if $(EVAL_CONFIG),--config_file_path=$(EVAL_CONFIG),$(if $(wildcard tests/eval/eval_config.json),--config_file_path=tests/eval/eval_config.json,))
 
 # Run evaluation with all evalsets
