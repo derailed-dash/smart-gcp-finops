@@ -98,8 +98,8 @@ root_agent = Agent(
         root_cause_analyst,
     ],
     before_agent_callback=[
-        before_agent_clean_history,
         before_agent_reset_tool_call_counter,
+        before_agent_clean_history,
         before_agent_discover_projects,
         before_agent_cache_lookup,
     ],

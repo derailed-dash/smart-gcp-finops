@@ -15,6 +15,7 @@ from finops_agent.callbacks import (
 )
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.events.event import Event
+from google.adk.sessions.state import State
 from google.genai.types import Content, Part
 
 
@@ -281,12 +282,13 @@ async def test_semantic_cache_clears_stale_response_on_next_turn_miss():
     )
     await after_agent_save_cache(save_ctx)
 
-    # Simulate Turn 1 hit populating state
+    # Simulate Turn 1 hit populating real ADK State (which lacks .pop() / __delitem__)
     turn_ctx = _make_ctx(
         "what is the billing trend?",
         user_id="user-a@example.com",
         allowed_projects=["proj-1"],
     )
+    turn_ctx.state = State({"allowed_projects": ["proj-1"]}, {})
     await before_agent_cache_lookup(turn_ctx)
     assert turn_ctx.state.get("cached_agent_response") == "Turn 1 cached response"
 
@@ -304,14 +306,14 @@ async def test_semantic_cache_clears_stale_response_on_next_turn_miss():
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(turn_ctx)
 
-    assert "cached_agent_response" not in turn_ctx.state
+    assert turn_ctx.state.get("cached_agent_response") is None
 
 
 @pytest.mark.asyncio
 async def test_semantic_cache_skips_none_allowed_projects():
     """Verify caching fails closed when allowed_projects is absent/None in state."""
     ctx = _make_ctx("hello", user_id="user-a@example.com", model_response="hi")
-    ctx.state = {"cached_agent_response": "stale"}
+    ctx.state = State({"cached_agent_response": "stale"}, {})
 
     await after_agent_save_cache(ctx)
     assert len(_AGENT_QUERY_CACHE) == 0
@@ -320,4 +322,4 @@ async def test_semantic_cache_skips_none_allowed_projects():
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
         mock_client.models.generate_content.assert_not_called()
-    assert "cached_agent_response" not in ctx.state
+    assert ctx.state.get("cached_agent_response") is None

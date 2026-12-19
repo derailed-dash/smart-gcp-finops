@@ -55,7 +55,9 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
     """Uses a fast model to verify semantic query equivalence, skipping main agent execution on a match."""
     ctx = callback_context
     # Always clear any prior turn's cached response so misses or auth-denied turns never replay stale state
-    ctx.state.pop("cached_agent_response", None)
+    # (ADK State does not implement .pop() or __delitem__, so assign None only when currently set)
+    if ctx.state.get("cached_agent_response") is not None:
+        ctx.state["cached_agent_response"] = None
 
     scope = _get_cache_scope(ctx)
     if scope is None:
@@ -168,6 +170,27 @@ Cached Queries List:
         logger.error("Failed to execute semantic cache lookup: %s", e)
 
 
+def _consume_tool_error_response(ctx: CallbackContext) -> LlmResponse | None:
+    """Clears a recorded tool error from session state and returns a graceful halt response."""
+    error_info = ctx.state.get("last_tool_error")
+    if not error_info:
+        return None
+    # ADK State does not implement .pop() or __delitem__, so clear transient errors with None
+    ctx.state["last_tool_error"] = None
+    logger.warning(
+        "Halting agent '%s' after tool '%s' error.",
+        ctx.agent_name or "Unknown",
+        error_info["tool"],
+    )
+    friendly_msg = (
+        f"❌ Cost Analysis Execution Error:\n"
+        f"The tool `{error_info['tool']}` encountered an issue: `{error_info['error']}`.\n\n"
+        f"Please modify your query or temporal filters and try again."
+    )
+    part = types.Part(text=friendly_msg)
+    return LlmResponse(content=types.Content(role="model", parts=[part]))
+
+
 class DefensiveToolErrorPlugin(BasePlugin):
     """Intercepts tool execution exceptions and stores them in session state to trigger a graceful halt."""
 
@@ -180,21 +203,7 @@ class DefensiveToolErrorPlugin(BasePlugin):
         callback_context: CallbackContext,
         llm_request: LlmRequest,
     ) -> LlmResponse | None:
-        if "last_tool_error" in callback_context.state:
-            error_info = callback_context.state.pop("last_tool_error")
-            logger.warning(
-                "DefensiveToolErrorPlugin halting agent '%s' after tool '%s' error.",
-                callback_context.agent_name or "Unknown",
-                error_info["tool"],
-            )
-            friendly_msg = (
-                f"❌ Cost Analysis Execution Error:\n"
-                f"The tool `{error_info['tool']}` encountered an issue: `{error_info['error']}`.\n\n"
-                f"Please modify your query or temporal filters and try again."
-            )
-            part = types.Part(text=friendly_msg)
-            return LlmResponse(content=types.Content(role="model", parts=[part]))
-        return None
+        return _consume_tool_error_response(callback_context)
 
     async def before_tool_callback(
         self,
@@ -346,26 +355,12 @@ async def before_model_bypass(
         return LlmResponse(content=content)
 
     # 3. Defensive check: Graceful halt on tool error
-    if "last_tool_error" in ctx.state:
-        error_info = ctx.state["last_tool_error"]
-        del ctx.state["last_tool_error"]
-        logger.warning(
-            "Graceful tool error intercept inside before_model_bypass: tool '%s' failed.",
-            error_info["tool"],
-        )
-        friendly_msg = (
-            f"❌ Cost Analysis Execution Error:\n"
-            f"The tool `{error_info['tool']}` encountered an issue: `{error_info['error']}`.\n\n"
-            f"Please modify your query or temporal filters and try again."
-        )
-        part = types.Part(text=friendly_msg)
-        content = types.Content(role="model", parts=[part])
-        return LlmResponse(content=content)
+    if err_resp := _consume_tool_error_response(ctx):
+        return err_resp
 
     # 4. Turn-level Cache lookup bypass (after auth & error guards)
-    if "cached_agent_response" in ctx.state:
+    if cached_msg := ctx.state.get("cached_agent_response"):
         logger.debug("Bypassing ADK LLM call using cached agent response.")
-        cached_msg = ctx.state["cached_agent_response"]
         part = types.Part(text=cached_msg)
         content = types.Content(role="model", parts=[part])
         return LlmResponse(content=content)
@@ -452,7 +447,7 @@ async def after_agent_save_cache(
 ) -> types.Content | None:
     """Saves the final agent text response to the scoped query cache for future turn-level caching."""
     ctx = callback_context
-    if "cached_agent_response" in ctx.state:
+    if ctx.state.get("cached_agent_response"):
         return None
 
     scope = _get_cache_scope(ctx)

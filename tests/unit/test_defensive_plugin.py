@@ -4,6 +4,7 @@ import pytest
 from finops_agent.agent import DefensiveToolErrorPlugin, before_model_bypass
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_response import LlmResponse
+from google.adk.sessions.state import State
 from google.adk.tools import BaseTool, ToolContext
 
 
@@ -82,13 +83,17 @@ async def test_before_model_bypass_unauthorized_zero_projects():
 async def test_before_model_bypass_tool_error():
     """Verify that before_model_bypass halts with error message if last_tool_error is in state."""
     callback_context = MagicMock(spec=CallbackContext)
-    callback_context.state = {
-        "allowed_projects": ["proj-1"],
-        "last_tool_error": {
-            "tool": "execute_cached_bigquery_sql",
-            "error": "400 Unrecognized name: _PARTITIONTIME",
+    callback_context.agent_name = "root_agent"
+    callback_context.state = State(
+        {
+            "allowed_projects": ["proj-1"],
+            "last_tool_error": {
+                "tool": "execute_cached_bigquery_sql",
+                "error": "400 Unrecognized name: _PARTITIONTIME",
+            },
         },
-    }
+        {},
+    )
     callback_context.user_id = "test-user@example.com"
 
     response = await before_model_bypass(callback_context)
@@ -98,8 +103,8 @@ async def test_before_model_bypass_tool_error():
     assert "execute_cached_bigquery_sql" in response.content.parts[0].text
     assert "400 Unrecognized name: _PARTITIONTIME" in response.content.parts[0].text
 
-    # Verify it popped the error from state to prevent infinite halts on next interactions
-    assert "last_tool_error" not in callback_context.state
+    # Verify it cleared the error from ADK State (None) to prevent infinite halts on next interactions
+    assert callback_context.state.get("last_tool_error") is None
 
 
 @pytest.mark.asyncio
@@ -223,17 +228,20 @@ async def test_defensive_tool_error_plugin_before_model_halts_subagent_on_tool_e
     plugin = DefensiveToolErrorPlugin()
     ctx = MagicMock(spec=CallbackContext)
     ctx.agent_name = "billing_explorer"
-    ctx.state = {
-        "last_tool_error": {
-            "tool": "execute_cached_bigquery_sql",
-            "error": "Defensive stop: tool call count exceeded limit of 25 in a single turn.",
-        }
-    }
+    ctx.state = State(
+        {
+            "last_tool_error": {
+                "tool": "execute_cached_bigquery_sql",
+                "error": "Defensive stop: tool call count exceeded limit of 25 in a single turn.",
+            }
+        },
+        {},
+    )
 
     resp = await plugin.before_model_callback(callback_context=ctx, llm_request=MagicMock())
     assert isinstance(resp, LlmResponse)
     assert "Cost Analysis Execution Error" in resp.content.parts[0].text
-    assert "last_tool_error" not in ctx.state
+    assert ctx.state.get("last_tool_error") is None
 
 
 def test_before_tool_check_limit_exempts_finish_task():
@@ -281,3 +289,48 @@ async def test_before_agent_reset_tool_call_counter_preserves_count_mid_turn():
 
     await before_agent_reset_tool_call_counter(ctx_new)
     assert ctx_new.state["_turn_tool_call_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_root_agent_callback_order_preserves_counter_during_history_cleanup():
+    """Verify reset_tool_call_counter runs before clean_history so mid-turn counts survive CASE 3 consolidation."""
+    from finops_agent.agent import root_agent
+    from finops_agent.callbacks import (
+        before_agent_clean_history,
+        before_agent_reset_tool_call_counter,
+    )
+    from google.genai import types
+
+    callbacks = root_agent.before_agent_callback
+    assert isinstance(callbacks, list)
+    assert callbacks.index(before_agent_reset_tool_call_counter) < callbacks.index(
+        before_agent_clean_history
+    )
+
+    user_ev = MagicMock()
+    user_ev.author = "user"
+    user_ev.role = "user"
+    user_ev.content = types.Content(role="user", parts=[types.Part(text="Show monthly spend")])
+    user_ev.get_function_responses.return_value = []
+    user_ev.get_function_calls.return_value = []
+
+    subagent_fr = MagicMock()
+    subagent_fr.name = "billing_explorer"
+    subagent_fr.response = {"result": "Total spend: £100"}
+    resp_ev = MagicMock()
+    resp_ev.author = "billing_explorer"
+    resp_ev.role = "user"
+    resp_ev.content = types.Content(role="user", parts=[])
+    resp_ev.get_function_responses.return_value = [subagent_fr]
+    resp_ev.get_function_calls.return_value = []
+
+    ctx = MagicMock(spec=CallbackContext)
+    ctx.state = State({"_turn_tool_call_count": 7}, {})
+    ctx.session = MagicMock(id="sess-order", events=[user_ev, resp_ev])
+
+    for cb in callbacks[:2]:
+        await cb(ctx)
+
+    assert ctx.state["_turn_tool_call_count"] == 7
+    assert len(ctx.session.events) == 1
+    assert "Total spend: £100" in ctx.session.events[0].content.parts[-1].text
