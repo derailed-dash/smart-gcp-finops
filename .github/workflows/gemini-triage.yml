@@ -6,6 +6,11 @@ on:
 
 jobs:
   triage:
+    # Restrict to trusted authors while reusing the CI/CD deployer SA (until a dedicated roles/aiplatform.user SA is added in Terraform)
+    if: >-
+      github.event.issue.author_association == 'OWNER' ||
+      github.event.issue.author_association == 'MEMBER' ||
+      github.event.issue.author_association == 'COLLABORATOR'
     runs-on: ubuntu-latest
 
     concurrency:
