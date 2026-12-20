@@ -65,19 +65,21 @@ def _get_event_role(event: Any) -> str | None:
     return None
 
 
+def _is_consolidated_subagent_part(part: Any) -> bool:
+    """Returns True if a content part holds a CASE 3 consolidated subagent result."""
+    text = getattr(part, "text", None)
+    return (
+        isinstance(text, str) and "[Context: Subagent '" in text and "' returned result:\n" in text
+    )
+
+
 def _has_consolidated_subagent_result(event: Any) -> bool:
     """Returns True if the event carries consolidated subagent context from CASE 3."""
     content = getattr(event, "content", None)
     parts = getattr(content, "parts", None) if content is not None else None
     if not parts:
         return False
-    marker = "' returned result:\n"
-    return any(
-        isinstance(getattr(part, "text", None), str)
-        and "[Context: Subagent '" in part.text
-        and marker in part.text
-        for part in parts
-    )
+    return any(_is_consolidated_subagent_part(part) for part in parts)
 
 
 def _extract_user_query_text(event: Any) -> str:
@@ -92,7 +94,7 @@ def _extract_user_query_text(event: Any) -> str:
         if hasattr(part, "text")
         and isinstance(part.text, str)
         and part.text
-        and not part.text.lstrip().startswith("[Context: Subagent '")
+        and not _is_consolidated_subagent_part(part)
     )
 
 
@@ -519,7 +521,11 @@ async def after_agent_save_cache(
     final_text = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
         for event in reversed(ctx.session.events):
-            if _get_event_role(event) == "model" and event.content:
+            role = _get_event_role(event)
+            if role == "user" and not _has_function_responses(event):
+                # Do not walk past the current turn's user prompt into a prior turn's answer.
+                break
+            if role == "model" and event.content:
                 if hasattr(event.content, "parts") and event.content.parts:
                     final_text = "".join(
                         part.text
@@ -669,15 +675,11 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
             if role == "user" and not _has_function_responses(ev):
                 if ev.content and ev.content.parts and _has_consolidated_subagent_result(ev):
                     remaining_parts = [
-                        p
-                        for p in ev.content.parts
-                        if not (
-                            isinstance(getattr(p, "text", None), str)
-                            and p.text.lstrip().startswith("[Context: Subagent '")
-                        )
+                        p for p in ev.content.parts if not _is_consolidated_subagent_part(p)
                     ]
-                    if remaining_parts:
-                        ev.content.parts = remaining_parts
+                    if not remaining_parts:
+                        continue
+                    ev.content.parts = remaining_parts
                 cleaned_events.append(ev)
             elif role == "model":
                 # Keep model responses only if they don't contain function calls

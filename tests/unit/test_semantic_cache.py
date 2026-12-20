@@ -527,3 +527,46 @@ async def test_before_agent_clean_history_case1_strips_orphaned_fr_and_dup_conte
     assert [p.text for p in cleaned[0].content.parts] == ["why did costs spike?"]
     assert cleaned[1] is turn1_model_text
     assert cleaned[2] is turn2_user
+
+    # Consolidated-only user event (empty remaining_parts) must be dropped rather than kept stale
+    ctx_only_consolidated = MagicMock()
+    ctx_only_consolidated.session = MagicMock()
+    ctx_only_consolidated.session.id = "sess-2"
+    only_consolidated = Event(
+        author="user",
+        content=Content(
+            role="user",
+            parts=[
+                Part(text="[Context: Subagent 'root_cause_analyst' returned result:\nOld report]")
+            ],
+        ),
+    )
+    ctx_only_consolidated.session.events = [only_consolidated, turn1_model_text, turn2_user]
+    await before_agent_clean_history(ctx_only_consolidated)
+    assert ctx_only_consolidated.session.events == [turn1_model_text, turn2_user]
+
+
+@pytest.mark.asyncio
+async def test_after_agent_save_cache_stops_at_current_user_turn():
+    """Verify an aborted Turn 2 without a model event never caches Turn 1's answer under Turn 2's prompt."""
+    aborted_ctx = MagicMock()
+    aborted_ctx.user_id = "user-a@example.com"
+    aborted_ctx.state = {"allowed_projects": ["proj-1"]}
+    aborted_ctx.session = MagicMock()
+    aborted_ctx.session.events = [
+        Event(
+            author="user",
+            content=Content(role="user", parts=[Part(text="turn 1 prompt")]),
+        ),
+        Event(
+            author="root_agent",
+            content=Content(role="model", parts=[Part(text="turn 1 answer")]),
+        ),
+        Event(
+            author="user",
+            content=Content(role="user", parts=[Part(text="turn 2 aborted prompt")]),
+        ),
+    ]
+
+    await after_agent_save_cache(aborted_ctx)
+    assert len(_AGENT_QUERY_CACHE) == 0

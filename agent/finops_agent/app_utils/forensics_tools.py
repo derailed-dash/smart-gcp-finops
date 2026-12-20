@@ -467,8 +467,8 @@ LIMIT 5;
 
 
 def _make_thread_tool_context(
-    tool_context: ToolContext,
-    allowed_projects: set[str] | None,
+    tool_context: ToolContext | None,
+    allowed_projects: list[str] | set[str] | None,
 ) -> SimpleNamespace | None:
     """Builds an isolated per-thread tool_context snapshot to prevent concurrent ADK State races."""
     if tool_context is None:
