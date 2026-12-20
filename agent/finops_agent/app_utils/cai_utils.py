@@ -20,7 +20,7 @@ from typing import Any
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
-from finops_agent.app_utils.credentials import get_credentials
+from finops_agent.app_utils.credentials import DISCOVERY_BUILD_LOCK, get_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +54,8 @@ class CAIClientManager:
 
         cache_key = f"{service_name}_{version}"
         if cache_key not in self._thread_local.services:
-            from finops_agent.app_utils.serverless_forensics import _DISCOVERY_BUILD_LOCK
-
             credentials = get_credentials()
-            with _DISCOVERY_BUILD_LOCK:
+            with DISCOVERY_BUILD_LOCK:
                 self._thread_local.services[cache_key] = discovery.build(
                     service_name, version, credentials=credentials, cache_discovery=False
                 )

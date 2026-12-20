@@ -120,11 +120,7 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
             or _has_consolidated_subagent_result(last_ev)
         ):
             return
-        for event in reversed(ctx.session.events):
-            if _get_event_role(event) == "user" and not _has_function_responses(event):
-                user_query = _extract_user_query_text(event)
-                if user_query:
-                    break
+        user_query = _extract_user_query_text(last_ev).strip()
 
     if not user_query:
         return
