@@ -227,7 +227,7 @@ This table is the single source of truth for IAM permissions across identities a
 | **App SA** (`smart-gcp-finops-app@finops-admin-{dev,prd}.iam.gserviceaccount.com`) | Billing Account | `roles/billing.viewer` | Terraform (`iam.tf`) | Lists projects linked to `billing_account_id`. |
 | **App SA** | Billing Export Project (`google_cloud_billing_project`) | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` | Terraform (`iam.tf`) | Reads BigQuery billing export tables and executes queries billed to the central project. |
 | **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes Cloud Assist / Recommender MCP tools. |
-| **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`) and live `optimize_costs` rightsizing insights across all org projects. |
+| **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`) and live `optimize_costs` rightsizing insights across all org projects. (`roles/cloudaicompanion.user` grants `geminicloudassist.agents.invoke`; `mcp.tools.call` is provided by `roles/geminicloudassist.user` on the deploy/quota projects via `x-goog-user-project`.) |
 | **App SA** | Standalone / Orgless Projects (`orgless_monitored_project_ids`) | `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) once listed in `orgless_monitored_project_ids`; otherwise manual `gcloud` | `roles/cloudasset.viewer` lets `project_discovery.py` inspect IAM policies; **`roles/browser` is mandatory** so `projects.list(filter="lifecycleState:ACTIVE")` confirms the project is active (without it, orgless projects are discovered and then silently pruned back out). `roles/recommender.viewer` and `roles/cloudaicompanion.user` enable live `optimize_costs` insights. |
 | **Local Developer User** (ADC / `LOCAL_DEVELOPER_EMAIL`) | Billing Export Project, Org, and any standalone/orgless projects | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` (billing project); `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` (org & projects); plus `roles/browser` (orgless projects) | Manual (`gcloud` script below) | Required to run `make playground` / `make local-backend` and pass user-level IAM scoping checks. |
 | **CI/CD Runner SA** (`smart-gcp-finops-cb@finops-admin-prd.iam.gserviceaccount.com`) | CI/CD & Deploy Projects | `var.cicd_roles` on CI/CD project; `var.cicd_sa_deployment_required_roles` on Staging/Prod | Terraform (`iam.tf` + `variables.tf`) | Builds images, pushes to Artifact Registry, and deploys Agent Runtime and Cloud Run via GitHub OIDC/WIF. |
@@ -449,11 +449,8 @@ export MEMBERS=(
   "serviceAccount:${PROD_SA_EMAIL}"
 )
 export ORGLESS_PROJECTS=(
-  "dazbo-scratch-orgless"
-  "dazbo-github-automation"
-  "dazbo-portfolio"
-  "dazbo-talks"
-  "dazbo-fakery"
+  "your-orgless-project-1"
+  "your-orgless-project-2"
 )
 
 # ==============================================================================

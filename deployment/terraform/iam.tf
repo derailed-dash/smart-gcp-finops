@@ -138,7 +138,9 @@ resource "google_organization_iam_member" "organization_asset_viewer" {
   member = "serviceAccount:${google_service_account.app_sa[each.key].email}"
 }
 
-# 7b. Grant application SA Organization-level Recommender and Cloud Assist roles for live optimize_costs insights
+# 7b. Grant application SA Organization-level Recommender and Cloud Assist roles for live optimize_costs insights.
+# Note: roles/cloudaicompanion.user grants geminicloudassist.agents.invoke; mcp.tools.call comes from
+# roles/geminicloudassist.user on the deploy projects (var.app_sa_roles, used as x-goog-user-project).
 resource "google_organization_iam_member" "organization_advisor_roles" {
   for_each = {
     for pair in setproduct(keys(local.deploy_project_ids), ["roles/recommender.viewer", "roles/cloudaicompanion.user"]) :

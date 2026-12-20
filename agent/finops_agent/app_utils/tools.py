@@ -580,10 +580,15 @@ ORDER BY cost DESC;
         if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= period_cutoff
     )
 
+    # Compare current vs previous rolling periods from res2 so both share the exact same SQL HAVING floor.
+    # Note: mtdChange here is rolling period-over-period (PoP), whereas dashboard_data.py reports calendar MoM.
+    curr_period_spend = sum(
+        float(row["period_cost"]) for row in res2 if row["is_current_period"]
+    )
     prev_spend = sum(float(row["period_cost"]) for row in res2 if not row["is_current_period"])
 
     if prev_spend > 0:
-        mtd_change = ((period_spend - prev_spend) / prev_spend) * 100.0
+        mtd_change = ((curr_period_spend - prev_spend) / prev_spend) * 100.0
     else:
         mtd_change = 100.0
 

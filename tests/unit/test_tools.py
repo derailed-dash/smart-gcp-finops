@@ -283,16 +283,15 @@ def test_get_precomputed_spend_analysis_defaults(mock_bq_client, mock_settings, 
 def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
     mock_bq_client, mock_settings, mock_context
 ):
-    """Verify UTC calendar-MTD, lookback floor when days < today.day, apples-to-apples mtdChange,
-    telemetry-day forecast denominator, and ISO dates."""
-    import calendar
-    import datetime
+    """Verify UTC calendar-MTD, lookback floor when days < today.day, apples-to-apples PoP mtdChange,
+    telemetry-day forecast denominator, and ISO dates (with frozen mid-month UTC clock)."""
+    import datetime as dt
 
     token = ALLOWED_PROJECTS_VAR.set(None)
-    today = datetime.datetime.now(datetime.UTC).date()
-    month_start = today.replace(day=1)
-    prev_month_day = month_start - datetime.timedelta(days=5)
-    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    fixed_now = dt.datetime(2026, 5, 15, 12, 0, 0, tzinfo=dt.UTC)
+    month_start = dt.date(2026, 5, 1)
+    prev_month_day = dt.date(2026, 4, 26)
+    days_in_month = 31
 
     daily_rows = [
         {
@@ -308,13 +307,21 @@ def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
     ]
     period_rows = [
         {
+            "is_current_period": True,
+            "project_id": "proj-a",
+            "service_description": "Gemini API",
+            "sku_description": "Tokens",
+            "period_cost": 15.0,
+            "currency": "GBP",
+        },
+        {
             "is_current_period": False,
             "project_id": "proj-a",
             "service_description": "Gemini API",
             "sku_description": "Tokens",
             "period_cost": 10.0,
             "currency": "GBP",
-        }
+        },
     ]
     seen_sql: list[str] = []
 
@@ -330,24 +337,31 @@ def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
         return mock_job
 
     mock_bq_client.query.side_effect = query_side_effect
+
+    class _FrozenDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now
+
     try:
-        res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
-        assert res["mtdSpend"] == 5.0
-        assert res["periodSpend"] == 15.0
-        # Apples-to-apples: periodSpend (15.0) vs prev_spend (10.0) => +50.0%
-        assert res["mtdChange"] == 50.0
-        # Latest current-month telemetry day is month_start (day=1)
-        assert res["forecast"] == round((5.0 / 1) * days_in_month, 2)
-        assert res["anomaliesCount"] == 0
-        assert [s["date"] for s in res["recentSpikes"]] == [
-            prev_month_day.isoformat(),
-            month_start.isoformat(),
-        ]
-        # Verify days < today.day still scans back to month_start for full MTD
-        seen_sql.clear()
-        short_res = get_precomputed_spend_analysis(days=7, tool_context=mock_context)
-        assert f"INTERVAL {max(7, today.day)} DAY" in seen_sql[0]
-        assert short_res["mtdSpend"] == 5.0
+        with patch("finops_agent.app_utils.tools.datetime", _FrozenDateTime):
+            res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
+            assert res["mtdSpend"] == 5.0
+            assert res["periodSpend"] == 15.0
+            # Apples-to-apples from res2: curr_period_spend (15.0) vs prev_spend (10.0) => +50.0%
+            assert res["mtdChange"] == 50.0
+            # Latest current-month telemetry day is month_start (day=1)
+            assert res["forecast"] == round((5.0 / 1) * days_in_month, 2)
+            assert res["anomaliesCount"] == 0
+            assert [s["date"] for s in res["recentSpikes"]] == [
+                prev_month_day.isoformat(),
+                month_start.isoformat(),
+            ]
+            # Verify days=7 on May 15 still scans back 15 days to month_start for full MTD
+            seen_sql.clear()
+            short_res = get_precomputed_spend_analysis(days=7, tool_context=mock_context)
+            assert "INTERVAL 15 DAY" in seen_sql[0]
+            assert short_res["mtdSpend"] == 5.0
     finally:
         ALLOWED_PROJECTS_VAR.reset(token)
 
