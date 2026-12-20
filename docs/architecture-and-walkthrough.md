@@ -31,7 +31,8 @@ This document serves as the "Blueprint" for the **FinSavant** system (developed 
 | **Parallel Function Calling (PFC)** | Instructed subagents (specifically `BillingExplorer`) via prompt rules to call `execute_cached_bigquery_sql` concurrently in a single turn for independent queries. Rationale: Exploits Gemini's native Parallel Function Calling capabilities to reduce turn latency by up to 60%. |
 | **Hybrid Model Routing** | Run the root coordinator (`FinOpsCoordinator`) and lightweight proxy/RAG subagents (`CloudAdvisor` and `KnowledgeAssistant`) on `FAST_MODEL` (`gemini-helium`, `FAST_MODEL_THINKING_LEVEL=LOW`), while keeping reasoning-intensive subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`) on `MODEL` (`gemini-4-neon`, `MODEL_THINKING_LEVEL=MEDIUM`). Rationale: Balances orchestration speed and token cost with deep analytical accuracy. |
 | **Default Vertex AI Inferences** | Use Vertex AI mode (`GOOGLE_GENAI_USE_VERTEXAI=True`) with Google Cloud IAM credentials (ADC in local dev, Service Account identity in production) as the primary model inference route, avoiding raw `GEMINI_API_KEY` dependencies for enterprise security and unified billing. |
-| **2-Stage Intra-Day Discovery** | Use BQ `INFORMATION_SCHEMA.JOBS_BY_PROJECT` and intra-day billing partitions to discover active top services today (`get_today_top_services_and_usage`), write them to the session blackboard (`state['today_top_services']`), and query Cloud Audit Logs (`investigate_today_service_logs`) for caller identities and method metrics. Rationale: Standard GCP Billing Export has a 3 to 12+ hour ingestion delay. Direct INFORMATION_SCHEMA and Cloud Audit Log telemetry provides instant intra-day visibility for "today" prompts. |
+| **2-Stage Intra-Day Discovery** | Use BQ `INFORMATION_SCHEMA.JOBS_BY_PROJECT`, intra-day billing partitions, and dynamic top 7-day spend projects (`_get_recent_top_spend_projects`) to discover active top services today (`get_today_top_services_and_usage`), write them to the session blackboard (`state['today_top_services']`), and run scoped per-project Cloud Monitoring `serviceruntime` (primary API signal) + Cloud Audit Log queries (`investigate_today_service_logs`) with explicit Data Access log disclosure. Rationale: Standard GCP Billing Export has a 3 to 12+ hour ingestion delay and Data Access audit logs are disabled by default on many GCP projects. |
+| **Usage-Based Spike Forensics & Accounting Hygiene** | Exclude `cost_type IN ('tax', 'adjustment')` from trends and anomaly detection, support Gross vs Net (`UNNEST(credits)`, direct-discount CUD compatible) on `/api/dashboard?costBasis=gross|net` and `get_precomputed_spend_analysis()`, drop CAI zombie sweeps from the hot initial dashboard load, apply a `+2 DAY` `export_time` upper buffer for late-arriving API/Gemini rows, and route historical spike investigations through `get_spike_forensics()` (SKU/unit/label/hourly deltas + 5-domain dispatch to arbitrary-window `investigate_service_telemetry_window()` or CAI only for `persistent_infra`). Rationale: Most cost spikes stem from APIs, Gemini, and serverless where `resource.name` is `NULL`. |
 | **Conditional Cloud Assist Anomaly Diagnosis** | Trigger Gemini Cloud Assist (`investigate_issue` / `ask_cloud_assist`) conditionally ONLY when `investigate_today_service_logs` detects operational errors (`has_operational_anomaly == True`, error severities, or status code failures) or when explicit operational diagnostics are requested. Rationale: Eliminates unnecessary Cloud Assist MCP execution latency on clean, routine cost queries while preserving deep infrastructure diagnostics when anomalies occur. |
 | **Multi-Threaded Concurrency & TTL Caching** | Parallelise project IAM checks (`ProjectDiscoveryManager.get_user_accessible_projects`), org project searches (`get_projects_in_org`), dashboard metric queries (`get_actual_dashboard_metrics`), active service probes (`investigate_today_active_services`), and unscoped CAI asset history searches (`get_cai_history_for_resource`) using `ThreadPoolExecutor` and thread-safe in-memory TTL caching. Rationale: Eliminates serial gRPC and BigQuery network roundtrip latency, reducing application startup and initial dashboard load time from ~19.3s to < 2.5s (~8x speedup). |
 
@@ -71,8 +72,10 @@ This prevents unconstrained queries from scanning the full historical footprint 
 ### 6. Deterministic Python Precomputation & Subagent Tool Stripping
 
 To completely eliminate model reasoning token generation and multi-turn conversational loop latency during heavy telemetry investigations:
-- **Python Precomputation Tools (`get_precomputed_spend_analysis` and `get_precomputed_root_cause`)**: Heavy data analysis, cost summation, daily cost spike grouping, and Cloud Asset Inventory configuration log correlation are executed natively in Python. The LLM receives clean, pre-aggregated summary metrics instead of raw database rows, slashing subagent execution time to under 1.5 seconds.
-- **Subagent Tool Stripping**: By completely removing raw database/cai tools (`execute_cached_bigquery_sql` and `get_cai_history_for_resource`) from the `RootCauseAnalyst` and `BillingExplorer` subagents and exposing only the precomputed helpers, we force them to run a single deterministic precomputation query, eliminating redundant queries and self-correcting loop chains.
+- **Python Precomputation Tools (`get_precomputed_spend_analysis`, `get_spike_forensics`, and `get_precomputed_root_cause`)**: Heavy data analysis, cost summation, SKU/unit/label deltas, hour-over-hour spike grouping, and domain-dispatched telemetry or Cloud Asset Inventory correlation are executed natively in Python. The LLM receives clean, pre-aggregated summary metrics instead of raw database rows, slashing subagent execution time to under 1.5 seconds.
+- **Accounting Hygiene & Fast Dashboard Baseline**: Shared constants (`NON_USAGE_COST_TYPE_FILTER`, `NET_COST_SQL_EXPR`) exclude `tax`/`adjustment` rows and support Gross vs Net calculations consistently across `dashboard_data.py`, `tools.py`, and `forensics_tools.py`. Initial dashboard loads skip live CAI zombie sweeps (`list_zombie_resources` stays on-demand via `InfrastructureAuditor`).
+- **Late-Arriving Billing Buffer**: Historical spike queries in `get_precomputed_root_cause()` and `get_spike_forensics()` apply a `+2 DAY` upper buffer on `export_time` (`INTERVAL 3 DAY`) while keeping `usage_start_time` pinned strictly to the target dates (`INTERVAL 1 DAY`) so late-arriving API/Gemini rows are not clipped.
+- **Subagent Tool Stripping**: By removing raw database/CAI tools (`get_cai_history_for_resource`) from the `RootCauseAnalyst` subagent and exposing only deterministic precomputation helpers (`get_spike_forensics`, `investigate_service_telemetry_window`, `get_precomputed_root_cause`), we avoid redundant query loops and self-correcting chains. (`BillingExplorer` retains `execute_cached_bigquery_sql` for edge-case drill-downs alongside `get_precomputed_spend_analysis`.)
 - **Failed Optimization (Thinking Budget Overrides)**: We attempted to override the model's reasoning/thinking budget to `0` at the request config level. However, testing confirmed that for reasoning-enabled models like `gemini-3.5-flash`, forcing `thinking_budget = 0` causes the model to return empty response blocks, which violates ADK framework output validation rules ("model output must contain either output text or tool calls, these cannot both be empty"). We reverted request-level overrides and instead relied on shifting analytical calculations from the LLM reasoning loop to native Python to resolve reasoning token overhead.
 
 ### 7. Dynamic Regional Metadata Resolution
@@ -118,17 +121,17 @@ To facilitate seamless local development and robust managed execution, the syste
 
 To support clean isolation, local testing, and separate scaling in production, the workspace is structured with **three separate Dockerfiles**:
 
-1. **Unified Container ([Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/Dockerfile) at root)**:
+1. **Unified Container ([Dockerfile](../Dockerfile) at root)**:
    - **Purpose**: Combines both the compiled static React frontend assets and the FastAPI BFF backend into a single image.
    - **Use Case**: Used for local container testing (`make docker-run`) where the frontend, BFF, and agent execution run together in-container.
    - **Build Mode**: Multi-stage build (Node.js stage for Vite compiler, Python stage for FastAPI).
 
-2. **Standalone FastAPI BFF Container ([bff/Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/bff/Dockerfile))**:
+2. **Standalone FastAPI BFF Container ([bff/Dockerfile](../bff/Dockerfile))**:
    - **Purpose**: Packages only the FastAPI application and the compiled React frontend static assets.
    - **Use Case**: Deployed to Google Cloud Run in production and staging. It routes queries to the remote Agent Runtime in Gemini Enterprise.
    - **Dependencies**: Includes `fastapi`, `uvicorn`, and `google-genai` client packages.
 
-3. **Standalone Agent Runtime Container ([agent/Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/agent/Dockerfile))**:
+3. **Standalone Agent Runtime Container ([agent/Dockerfile](../agent/Dockerfile))**:
    - **Purpose**: Packages the core ADK agent code (`finops_agent`) and the `agent_runtime_app.py` bootstrapper.
    - **Use Case**: Deployed to Gemini Enterprise Agent Runtime to execute the cognitive loops and run tools.
    - **Dependencies**: Includes `google-adk`, `mcp`, and Google Cloud client libraries, with all web-serving and database dependencies (`fastapi`, `uvicorn`, `asyncpg`, etc.) completely pruned.
@@ -141,10 +144,10 @@ To manage the decoupled lifecycle of the UI/BFF and the Agent, the project maint
 #### 1. The Root Deployment Set (FastAPI BFF & React UI)
 
 This set manages the web container deployed to Cloud Run, which hosts the static frontend assets and exposes the endpoints to the user client.
-*   **Dependencies**: Governed by the root [pyproject.toml](file:///home/dazbo/localdev/smart-gcp-finops/pyproject.toml) and root `uv.lock`. This includes web frameworks (`fastapi`, `uvicorn`), database drivers (`asyncpg`), and the client SDK (`google-genai`) to communicate with the remote agent.
-*   **Build Target**: Governed by [bff/Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/bff/Dockerfile) for Cloud Run deployment. This is a multi-stage Docker build that compiles the React application using Node.js/Vite and mounts the static dist output directly inside the FastAPI Python runtime.
-    - *Note on Cloud Build:* Because the build context must remain the repository root (`.`) to copy sibling packages like `finops_agent`, but the target Dockerfile is nested at `bff/Dockerfile`, we use a custom Cloud Build configuration file ([cloudbuild-bff.yaml](file:///home/dazbo/localdev/smart-gcp-finops/deployment/cloudbuild-bff.yaml)) to run the build. The default `gcloud builds submit --tag` shortcut is limited to building a file named `Dockerfile` at the root of the upload directory and does not support specifying custom Dockerfile paths.
-    - The root [Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/Dockerfile) remains in place for building local unified containers.
+*   **Dependencies**: Governed by the root [pyproject.toml](../pyproject.toml) and root `uv.lock`. This includes web frameworks (`fastapi`, `uvicorn`), database drivers (`asyncpg`), and the client SDK (`google-genai`) to communicate with the remote agent.
+*   **Build Target**: Governed by [bff/Dockerfile](../bff/Dockerfile) for Cloud Run deployment. This is a multi-stage Docker build that compiles the React application using Node.js/Vite and mounts the static dist output directly inside the FastAPI Python runtime.
+    - *Note on Cloud Build:* Because the build context must remain the repository root (`.`) to copy sibling packages like `finops_agent`, but the target Dockerfile is nested at `bff/Dockerfile`, we use a custom Cloud Build configuration file ([cloudbuild-bff.yaml](../deployment/cloudbuild-bff.yaml)) to run the build. The default `gcloud builds submit --tag` shortcut is limited to building a file named `Dockerfile` at the root of the upload directory and does not support specifying custom Dockerfile paths.
+    - The root [Dockerfile](../Dockerfile) remains in place for building local unified containers.
 *   **Configuration**: Initialised locally via `.env` and secured in the repository using the `.env.enc` git-crypt file.
 *   **Deploy Command**: Triggers building the standalone BFF+UI image using `deployment/cloudbuild-bff.yaml` and pushing it to Artifact Registry via Cloud Build, then deploying to Cloud Run:
     ```bash
@@ -154,9 +157,9 @@ This set manages the web container deployed to Cloud Run, which hosts the static
 #### 2. The Agent Deployment Set (ADK Agent & Agent Runtime)
 
 This set manages the Agent container deployed to Gemini Enterprise Agent Runtime, which executes the cognitive loops and calls tools.
-*   **Dependencies**: Governed by [agent/pyproject.toml](file:///home/dazbo/localdev/smart-gcp-finops/agent/pyproject.toml) and `agent/uv.lock`. This contains only the execution dependencies (`google-adk`, `mcp`, `google-cloud-logging`, `gcsfs`, `google-cloud-aiplatform`).
-*   **Build Target**: Governed by [agent/Dockerfile](file:///home/dazbo/localdev/smart-gcp-finops/agent/Dockerfile). This builds the python serving container wrapping the ADK agent logic, exposing port `8080` with the `google.adk.cli` API server as its CMD.
-*   **Configuration**: Initialised locally via `agent/.env` and secured in the repository using the `agent/.env.enc` git-crypt file. The deployment metadata is also tracked in [agent/agents-cli-manifest.yaml](file:///home/dazbo/localdev/smart-gcp-finops/agent/agents-cli-manifest.yaml).
+*   **Dependencies**: Governed by [agent/pyproject.toml](../agent/pyproject.toml) and `agent/uv.lock`. This contains only the execution dependencies (`google-adk`, `mcp`, `google-cloud-logging`, `gcsfs`, `google-cloud-aiplatform`).
+*   **Build Target**: Governed by [agent/Dockerfile](../agent/Dockerfile). This builds the python serving container wrapping the ADK agent logic, exposing port `8080` with the `google.adk.cli` API server as its CMD.
+*   **Configuration**: Initialised locally via `agent/.env` and secured in the repository using the `agent/.env.enc` git-crypt file. The deployment metadata is also tracked in [agent/agents-cli-manifest.yaml](../agent/agents-cli-manifest.yaml).
 *   **Deploy Command**: Executes `agents-cli deploy` inside the `agent/` folder to build and deploy the container image directly to Gemini Enterprise Agent Runtime:
     ```bash
     make deploy-agent-runtime
@@ -164,7 +167,7 @@ This set manages the Agent container deployed to Gemini Enterprise Agent Runtime
 
 #### 3. Automatic Requirements Compilation (`requirements.txt`)
 
-In the `agent/finops_agent/` directory, there is a [requirements.txt](file:///home/dazbo/localdev/smart-gcp-finops/agent/finops_agent/requirements.txt) file. 
+In the `agent/finops_agent/` directory, there is a [requirements.txt](../agent/finops_agent/requirements.txt) file. 
 *   **Purpose**: The Gemini Enterprise Agent Platform requires a standard `requirements.txt` file inside the agent source directory during Agent registration/serialization to map package dependencies.
 *   **Maintenance**: **Developers must not edit this file manually.** Instead, define all dependencies inside `agent/pyproject.toml` and run the compilation target to generate it automatically:
     ```bash
@@ -175,39 +178,13 @@ In the `agent/finops_agent/` directory, there is a [requirements.txt](file:///ho
 
 ### Project Relationships & Cross-Project Interactions
 
-The FinSavant system relies on a multi-project GCP architecture to isolate operational environments, billing assets, and build pipelines. The relationships and interactions between these components are described below:
+The FinSavant system relies on a multi-project GCP architecture to isolate operational environments, billing assets, and build pipelines. The relationships and interactions between these components are summarised below:
 
-```mermaid
-graph TD
-    subgraph Billing Project ["Central Billing Project: finops-admin-473520"]
-        BQ[BigQuery Billing Export Dataset]
-    end
-
-    subgraph CICD Project ["Prod / CICD Project: finops-admin-prd"]
-        WIF[Workload Identity Federation]
-        AR[Artifact Registry Repo]
-        ProdRun[Production Cloud Run Service]
-        ProdSA[Prod Application SA]
-    end
-
-    subgraph Dev Project ["Dev / Staging Project: finops-admin-dev"]
-        DevRun[Staging Cloud Run Service]
-        DevSA[Staging Application SA]
-        DevCAI[Local Cloud Asset Inventory]
-    end
-
-    %% Interactions
-    AR -->|Pulls Image| ProdRun
-    AR -->|Pulls Image| DevRun
-
-    %% IAM permissions
-    ProdSA -->|Cross-Project Access: roles/bigquery.dataViewer / roles/bigquery.jobUser| BQ
-    DevSA -->|Cross-Project Access: roles/bigquery.dataViewer / roles/bigquery.jobUser| BQ
-
-    %% Discovery/Inspection
-    DevSA -->|Discovery: roles/billing.viewer| BillingAccount[GCP Billing Account]
-    ProdSA -->|Discovery: roles/billing.viewer| BillingAccount
-```
+| Project | Role | Key Resources | Cross-Project IAM / Interactions |
+| :--- | :--- | :--- | :--- |
+| **Central Billing Project** (`finops-admin-473520`) | Financial data source of truth | BigQuery Billing Export dataset (`all_billing_data`) | Grants `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` to both Staging and Prod application service accounts. |
+| **Prod / CI/CD Project** (`finops-admin-prd`) | Control plane & Production host | WIF pool, Artifact Registry repo, Prod Cloud Run service, Prod SA | Serves container images to both Prod and Staging Cloud Run; Prod SA holds `roles/billing.viewer` on the Billing Account. |
+| **Dev / Staging Project** (`finops-admin-dev`) | Staging host & local assets | Staging Cloud Run service, Staging SA, local CAI assets | Pulls images from Prod Artifact Registry; Staging SA holds `roles/billing.viewer` on the Billing Account. |
 
 #### 1. Project Ownership and Identity
 
@@ -258,23 +235,6 @@ We selected the **Coordinator and Dispatcher** pattern as the core layout, with 
 
 #### Schematic Architecture Diagram
 
-```mermaid
-graph TD
-    User([User]) <--> Root[FinOpsCoordinator]
-    Root -->|Delegate| Billing[BillingExplorer]
-    Root -->|Delegate| Auditor[InfrastructureAuditor]
-    Root -->|Delegate| Advisor[CloudAdvisor]
-    Root -->|Delegate| Knowledge[KnowledgeAssistant]
-    Root -->|Delegate| RCA[RootCauseAnalyst]
-    
-    Billing --> BQ[(BigQuery Billing)]
-    Auditor --> CAI[(Cloud Asset Inventory)]
-    Advisor --> CA[(Gemini Cloud Assist)]
-    Knowledge --> DK[(Dev Knowledge)]
-    RCA --> BQ
-    RCA --> CAI
-```
-
 ![FinSavant Multi-Agent Collaborative Architecture](./images/illustrated_agent_architecture.png)
 
 * **`FinOpsCoordinator` (Root)**: Acts as the conversation router, utilising `gemini-helium` (`LOW`) for low routing and delegation latency with `use_interactions_api=True`. Exposes no direct tools but routes prompts via auto-generated delegation tools.
@@ -282,7 +242,7 @@ graph TD
 * **`InfrastructureAuditor` (Mode: `task`)**: Specialised in scanning unattached disks or idle IPs and retrieving live CAI asset metadata, running on `gemini-4-neon` (`MEDIUM`).
 * **`CloudAdvisor` (Mode: `task`)**: Specialised in live resource optimisation, running on `gemini-helium` (`LOW`) to rapidly and cheaply proxy prompts to the Gemini Cloud Assist MCP.
 * **`KnowledgeAssistant` (Mode: `single_turn`)**: Handles conceptual reference Q&A with the Developer Knowledge MCP, running on `gemini-helium` (`LOW`, `use_interactions_api=True`) for fast document summarisation (RAG) and low latency.
-* **`RootCauseAnalyst` (Mode: `task`)**: Investigates billing spike dates, running on `gemini-4-neon` (`MEDIUM`) to perform logical cause-and-effect correlation between cost increases and configuration drift.
+* **`RootCauseAnalyst` (Mode: `task`)**: Investigates billing spikes and intra-day cost drivers on `gemini-4-neon` (`MEDIUM`) via `get_spike_forensics` (SKU/unit/label/hourly deltas + 5-domain dispatch to Monitoring/Audit Logs or CAI for `persistent_infra`) and `investigate_service_telemetry_window`.
 
 
 ### State Sharing and Resiliency Guidelines
@@ -306,8 +266,8 @@ To design the decoupled execution paths, the table below maps each standard use 
 | **Zombie Asset Sweep**<br>*(e.g. "Scan for unused resources")* | `FinOpsCoordinator` | `InfrastructureAuditor` (`task`) | Scans CAI and populates `session.state` with details of unattached disks and idle IP configurations. | Renders `recommendations` A2UI payload showing individual zombie resources. |
 | **GCP Best Practices Chip**<br>*(e.g. "Align with best practices")* | `FinOpsCoordinator` | Combination: `KnowledgeAssistant` (`single_turn`) + `CloudAdvisor` (`task`) | Reads active services, cost spikes, and project scopes from `session.state`. Queries Cloud Assist for live recommendations and Developer Knowledge to ground the advice. | Renders rightsizing/configuration suggestions grounded in official GCP best practices. |
 | **Get Optimization Advice Chip**<br>*(e.g. "Optimize active resources")* | `FinOpsCoordinator` | `CloudAdvisor` (`task`) | Reads the user's active cloud project from state to scope Gemini Cloud Assist API queries. | Renders architectural/rightsizing suggestions for active infrastructure. |
-| **Investigate Cost Spike**<br>*(e.g. "Why did costs spike yesterday?")* | `FinOpsCoordinator` | `RootCauseAnalyst` (`task`) | Invokes `get_precomputed_root_cause` to perform comparative cost analysis and correlate configuration logs for persistent resources in a single turn. | Renders comparative SQL findings and correlated resource configuration logs. |
-| **Intra-Day Real-Time Cost Query**<br>*(e.g. "What drove costs today?")* | `FinOpsCoordinator` | `RootCauseAnalyst` (`task`) or `BillingExplorer` (`task`) | Invokes `get_today_top_services_and_usage` to discover today's active top services, populates `state['today_top_services']`, and calls `investigate_today_service_logs`. If operational errors are detected, sets `state['today_operational_anomaly'] = True`. | Renders intra-day SQL/metric figures, Cloud Audit Log caller findings, and optional Gemini Cloud Assist diagnostic suggestions. |
+| **Investigate Cost Spike**<br>*(e.g. "Why did costs spike yesterday?")* | `FinOpsCoordinator` | `RootCauseAnalyst` (`task`) | Invokes `get_spike_forensics` to compute SKU/unit/label/hourly deltas, classify the top domain, and dispatch historical Monitoring/Audit Log probes (`investigate_service_telemetry_window`) or CAI config history (for `persistent_infra`). | Renders spike domain, peak hour (UTC), SKU movers, matched telemetry findings, and Data Access log disclosures. |
+| **Intra-Day Real-Time Cost Query**<br>*(e.g. "What drove costs today?")* | `FinOpsCoordinator` | `RootCauseAnalyst` (`task`) or `BillingExplorer` (`task`) | Invokes `get_today_top_services_and_usage` (targeting dynamic top 7-day spend projects), populates `state['today_top_services']`, and calls `investigate_today_service_logs` (Monitoring `serviceruntime` primary signal + per-project Audit Logs). If operational errors are detected, sets `state['today_operational_anomaly'] = True`. | Renders intra-day SQL/metric figures, Monitoring API counts, Audit Log caller findings, Data Access disclosures, and optional Gemini Cloud Assist diagnostic suggestions. |
 
 ---
 
@@ -343,10 +303,12 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 - **User Prompts**: `"Why did costs spike on July 18th?"`, `"Investigate cost surge on 2026-07-18"`.
 - **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
 - **Expected Tool Trajectory**:
-  1. `get_precomputed_root_cause(date_str="YYYY-MM-DD")` (AT MOST ONCE).
-  2. `finish_task(result=...)`
+  1. `get_spike_forensics(date_str="YYYY-MM-DD", project_id=..., service=...)` (AT MOST ONCE).
+  2. *(Optional drill-down)* `investigate_service_telemetry_window(target_services=[...], start_time=..., end_time=..., target_projects=[...])`.
+  3. `finish_task(result=...)`
 - **Data & Output Contract**:
-  - Compares `date_str` against `date_str - 1 day` in resource billing table. If persistent resources are found, correlates spikes with Cloud Asset Inventory (CAI) configuration logs.
+  - Computes day-over-day SKU/usage-unit/billing-label deltas and hour-over-hour spikes (`+2 DAY` `export_time` buffer, excluding `tax`/`adjustment`).
+  - Reports primary domain (`gemini_ai`, `serverless`, `bigquery`, `external_apis`, or `persistent_infra`), peak spike hour (UTC), matched peak-hour Cloud Monitoring/Audit Log findings (or CAI config history only for `persistent_infra`), and Data Access log disclosures where applicable.
 
 #### Trajectory 4: Zombie Resource Audit
 
@@ -424,7 +386,7 @@ The table below outlines how operational and financial use cases map to our inte
 |:---|:---|:---|:---|
 | **Financial Aggregation & Cost Trends** | **Precomputation helper**<br>`get_precomputed_spend_analysis` | • Month-to-Date (MTD) totals<br>• Project & service cost drivers<br>• Daily trend forecasting | Orchestrates BQ billing export queries and aggregates metrics in Python. Bypasses model-side math latency. |
 | **Active Resource Optimisation** | **Gemini Cloud Assist MCP**<br>`optimize_costs`, `investigate_issue` | • Live VM/DB/service rightsizing recommendations<br>• Active operational issue & alert diagnostics | Queries live Google recommender engines and active resource telemetry in real-time (falling back gracefully with role guidance on `403`). |
-| **Operational State Auditing & RCA** | **Precomputation & Zombie Helpers**<br>`get_precomputed_root_cause`<br>`list_zombie_resources` | • Scanning for unattached disks / idle IPs<br>• Correlating cost spikes with 35-day CAI history | Runs comparative cost query and performs CAI configuration log drift check in Python. |
+| **Operational State Auditing & RCA** | **Forensics & Zombie Helpers**<br>`get_spike_forensics`<br>`investigate_service_telemetry_window`<br>`get_precomputed_root_cause`<br>`list_zombie_resources` | • SKU/unit/label/hourly spike deltas (`+2 DAY` `export_time` buffer)<br>• Arbitrary-window Cloud Monitoring `serviceruntime` + Audit Logs<br>• On-demand scanning for unattached disks / idle IPs<br>• CAI configuration history strictly for `persistent_infra` | Classifies each spike domain in Python and matches it to the right telemetry probe rather than defaulting API/Gemini/serverless spikes to CAI. |
 | **Best-Practice Reference Q&A** | **Developer Knowledge MCP**<br>`answer_query`<br>`search_documents` | • Autoclass vs Standard storage lookups<br>• Conceptual billing terms<br>• GCP architecture guidelines | Connects directly to Google's official product documentation and best-practices repository. |
 
 #### 2. Latency-Aware Agent Routing Flow
@@ -433,37 +395,20 @@ To prevent execution overlap (e.g. running slow asset scans when asking for a si
 
 The agent evaluates the incoming prompt and routes it into one of four mutually exclusive execution lanes, actively blocking/banning the tools belonging to other routes:
 
-```mermaid
-graph TD
-    UserQuery[User Query] --> Classifier[Agent Intent Classifier]
-    
-    Classifier -->|Route 1: Spend & Trends| Route1[Precomputed Spend Only]
-    Route1 --> BQTool[get_precomputed_spend_analysis]
-    
-    Classifier -->|Route 2: Resource Recommendations| Route2[Cloud Assist MCP Only]
-    Route2 --> CATool[gemini-cloud-assist_ask_cloud_assist]
-    
-    Classifier -->|Route 3: Asset Auditing & RCA| Route3[Precomputed RCA & Zombie Only]
-    Route3 --> CAITools[get_precomputed_root_cause / list_zombie_resources]
-    
-    Classifier -->|Route 4: Conceptual Reference| Route4[Developer Knowledge MCP Only]
-    Route4 --> DocTools[answer_query / search_documents]
-```
-
 ![Model Context Protocol (MCP) Routing Decision Tree](./images/mcp_routing_architecture.png)
 
 * **Route 1: Spend & Historical Trends**: Restricts execution strictly to `get_precomputed_spend_analysis`. Calls to CAI, Developer Knowledge, and Cloud Assist are explicitly banned.
 * **Route 2: Active Infrastructure Optimisation & Recommendations**: Invokes only the Gemini Cloud Assist MCP toolset. Calls to BigQuery, local CAI/zombie tools, and Developer Knowledge are banned.
-* **Route 3: Structured Asset Auditing, Config History & Drift**: Restricts execution to `get_precomputed_root_cause` and `list_zombie_resources`. Calls to BigQuery, Developer Knowledge, and Cloud Assist are banned.
+* **Route 3: Structured Asset Auditing, Spike Forensics & Drift**: Restricts execution to `get_spike_forensics`, `investigate_service_telemetry_window`, `get_precomputed_root_cause`, and `list_zombie_resources`. Calls to Developer Knowledge and Cloud Assist are banned.
 * **Route 4: Conceptual Reference Q&A**: Queries only the Developer Knowledge base. All database and operational asset tools are banned.
 
 ## Key User Journeys
 
 ### 1. Cost Anomaly Investigation
 
-- **User**: "Why did my Compute Engine costs spike yesterday?"
-- **Agent**: Queries BigQuery for daily usage using `bigquery-mcp-server_execute_sql`, detects the spike, and correlates it with newly created instances found in Cloud Asset Inventory.
-- **Output**: A table showing the specific instances and their owners, plus a "Savings Opportunity" card.
+- **User**: "Why did my GCP costs spike yesterday?"
+- **Agent**: Runs `get_spike_forensics(date_str="YYYY-MM-DD")` to isolate day-over-day SKU/unit/label movers and peak hour (UTC), then dispatches historical Cloud Monitoring `serviceruntime` + Cloud Audit Logs for usage-based spend (or CAI config history only for `persistent_infra`).
+- **Output**: Domain classification, peak hour delta, top SKU movers, matched telemetry findings, and Data Access log disclosures where applicable.
 
 ### 2. Architectural Best Practice Alignment
 
@@ -506,17 +451,8 @@ To bring rich cost trends and cost curves to Gemini Enterprise without building 
 
 ### Dynamic PNG Charting Architecture
 
-```text
-[ Gemini Enterprise ] <--- (Markdown + PNG Link) --- [ FastAPI BFF Gateway ]
-                                                           |
-                                                (Generate SVG/PNG Plot)
-                                                           v
-                                                [ matplotlib / Plotly ]
-                                                           |
-                                                (Write to /static or GCS)
-                                                           v
-                                                [ Storage Bucket / CDN ]
-```
+* **Request Flow**: Gemini Enterprise sends a request to the FastAPI BFF Gateway, which detects the text-only client channel.
+* **Server-Side Render**: On intercepting an A2UI chart payload, the BFF renders a static PNG via `matplotlib` / `Plotly`, stores it under `/static` or an IAP-exempt GCS bucket/CDN, and returns standard Markdown with an inline image link.
 
 1. **Client-Channel Identification**: During API request routing, FastAPI will inspect request headers (e.g., `X-Client-Type`) or user session metadata to identify if the request originates from a text-only channel (like GE).
 2. **Channel-Based Format Negotiation**:
@@ -531,5 +467,5 @@ To bring rich cost trends and cost curves to Gemini Enterprise without building 
    ```
    Gemini Enterprise will automatically fetch and display this high-quality PNG inline within the chat bubble, providing clean cost visualizations without requiring frontend code changes.
 
-For details on how to verify these features, refer to the [Testing Guide](./testing.md).
+For details on how to verify these features — including the 3-tier verification rubric (`B1`–`B14` in [RUBRIC.md](./RUBRIC.md) via `tiered-rubric-loop`) and the FinOps ADK evaluation suite ([finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) via `make eval` and `tests/eval/eval_config.json`) — refer to the [Testing Guide](./testing.md).
 

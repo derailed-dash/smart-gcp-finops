@@ -77,7 +77,7 @@ smart-gcp-finops/
 │   ├── DESIGN.md              # Visual identity, components, and UI design
 │   ├── JOURNEY-RUBRIC-AND-EVALS.md # Journey log and baseline eval scores
 │   ├── PRODUCT.md             # Product requirements, specifications, and success metrics
-│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B12)
+│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B14)
 │   ├── UPGRADING-GEMINI-AND-INTERACTIONS.md # Gemini 4 / Helium & Interactions API upgrade log
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
 │   ├── authentication-and-costs.md # Authentication model (Vertex AI vs API key) and cost drivers
@@ -213,6 +213,10 @@ Before committing any changes to git, verify both the backend and frontend are h
     ```bash
     make test
     ```
+*   **ADK Evaluations & 3-Tier Rubric**: Validate routing, tool selection, and response quality against [tests/eval/evalsets/finops_scenarios.evalset.json](tests/eval/evalsets/finops_scenarios.evalset.json) and [docs/RUBRIC.md](docs/RUBRIC.md):
+    ```bash
+    make eval
+    ```
 
 ### Interactive Notebook Prototyping
 
@@ -283,7 +287,7 @@ Please refer to the [IAM Permissions Matrix](deployment/README.md#finops-permiss
 - **Data Layer**: Direct semantic schema access to BigQuery via native ADK `BigQueryToolset` and cached SQL query execution.
 - **Infrastructure**: GCS-backed remote state for consistent multi-environment management managed via Terraform.
 - **Frontend**: React (TypeScript) built with **Stitch** for high information density, utilising **Agent-to-UI (A2UI)** to dynamically render rich components like tables and charts.
-- **Security Boundary & Row-Level Filtering**: **Identity-Aware Proxy (IAP)** natively integrated with Cloud Run for enterprise-grade authentication. The FastAPI BFF extracts the user's identity from the `x-goog-authenticated-user-email` header, resolves project/org IAM permissions, and wraps all BigQuery queries in a subquery to enforce strict row-level security.
+- **Security Boundary, Fail-Closed Auth & Row-Level Filtering**: **Identity-Aware Proxy (IAP)** natively integrated with Cloud Run for enterprise-grade authentication. The FastAPI BFF extracts the user's identity from the `x-goog-authenticated-user-email` header (failing closed with HTTP `401` in remote mode), isolates remote sessions per user, resolves project/org IAM permissions (before any tenant-scoped cache lookup), and wraps all BigQuery queries in a subquery to enforce strict row-level security.
 - **Hybrid Execution**: Supports two run modes:
   - *Remote Execution Mode*: The BFF acts as a stateless proxy to the remote agent running on the Google Agent Runtime.
   - *Local Fallback Mode*: If no remote runtime ID is configured, the BFF loads the agent locally inside the container, running the ADK engine using developer Application Default Credentials (ADC).

@@ -26,9 +26,12 @@
 ## 3. Core Functional Requirements
 
 ### 3.1 Spend Exploration & Forecasting
+
 *   **Standard Billing Analysis**: Query service, SKU, and project costs over temporal bounds.
 *   **Resource-level Analysis**: Trace specific individual resource costs by name (using the resource-level billing export).
 *   **Unified Calendar-MTD & Forecast Maths**: Both the initial dashboard API (`dashboard_data.py`) and agent tool (`get_precomputed_spend_analysis`) share the exact same calendar-MTD spend definition, elapsed-day forecast denominator, and statistical anomaly detection (`mean + 1.2 * std_dev`), while reporting rolling `periodSpend` separately.
+*   **Accounting Hygiene & Gross/Net Cost Basis**: Non-usage rows (`cost_type IN ('tax', 'adjustment')`) are excluded from trend and anomaly calculations. Both `get_precomputed_spend_analysis()` and `GET /api/dashboard?costBasis=gross|net` support **Gross** and **Net** (`cost + IFNULL(SUM(credits.amount), 0)`, compatible with direct-discount CUD billing) views, returning `costBasis`, `mtdGrossSpend`, `mtdNetSpend`, and `creditsTotal`.
+*   **Fast Dashboard Baseline**: Initial `/api/dashboard` loads skip live CAI zombie-resource sweeps so landing latency stays low; zombie scans remain available on-demand via `InfrastructureAuditor`.
 *   **Project-Scope Transparency & Gross/Net Disclosure**: Surface the count of IAM-scoped projects in the dashboard header (noting that orgless/standalone projects require explicit `roles/cloudasset.viewer` and `roles/browser` access on the application service account) and distinguish gross spend from net-after-credits spend where relevant.
 
 ### 3.2 Active Infrastructure Optimisation
@@ -36,8 +39,10 @@
 *   **Live Rightsizing Recommendations**: Fetch real-time optimisation recommendations via Gemini Cloud Assist MCP (`optimize_costs`). Target projects should grant `roles/recommender.viewer` and `roles/cloudaicompanion.user` to the calling identity; when `403 Forbidden` is returned, the agent clearly discloses affected projects and provides grounded, service-specific fallback guidance.
 
 ### 3.3 Root Cause Analysis (Spike Investigation)
-*   Compare a cost spike date with previous baseline days using resource-level tables to isolate high-cost-growth resource URIs.
-*   Scan CAI configuration drift history logs around the spike timeframe to correlate cost increases with resource creation or size modification events.
+
+*   Run deterministic SKU, usage-unit, billing-label (`TO_JSON_STRING(labels)`), and hour-over-hour (`TIMESTAMP_TRUNC(usage_start_time, HOUR)`) spike forensics via `get_spike_forensics()`, using a `+2 DAY` `export_time` upper buffer so late-arriving API/Gemini billing rows are not clipped.
+*   Classify top spike movers across 5 forensic domains (`gemini_ai`, `serverless`, `bigquery`, `external_apis`, `persistent_infra`) and dispatch the matching probe over the peak-hour UTC window: historical Cloud Monitoring `serviceruntime` + Cloud Audit Logs (`investigate_service_telemetry_window()`, with explicit Data Access log disclosure) for usage-based spend, and CAI configuration drift history strictly for persistent infrastructure.
+*   For intra-day ("today") checks, dynamically target the top 7-day spend projects from Billing Export rather than hardcoded project-name heuristics, scoping Audit Log queries per project and using Cloud Monitoring `serviceruntime` as the primary API signal.
 
 ### 3.4 Best Practice Alignment
 *   Ground recommendation summaries in official GCP documentation (e.g. storage tiers, VM scheduling, committed use discounts) via Developer Knowledge MCP.
@@ -60,5 +65,5 @@ The UI utilises the **Agent-to-UI (A2UI)** protocol to render structured widgets
 *   **Hosting**: Decoupled architecture with the UI/BFF hosted on Google Cloud Run (secured by Identity-Aware Proxy, failing closed on missing IAP headers in remote mode) and the cognitive loop hosted in **Agent Runtime**.
 *   **Telemetry**: Instrument OpenTelemetry tracing on all LLM calls, tool execution callbacks, and agent-to-agent delegation handoffs.
 *   **Planned V2 Enhancements**:
-    *   Interactive **Gross vs Net (after credits)** toggle across dashboard KPIs and Explorer tables.
+    *   Interactive **Gross vs Net (after credits)** UI toggle across dashboard KPIs and Explorer tables (backend `costBasis=gross|net` support is implemented in Batch 1; UI toggle scheduled in Phase 3 Batch 6).
     *   Proactive **scheduled anomaly and budget-drift digests** pushed to Slack/email.

@@ -98,4 +98,36 @@
   - [x] Extend `docs/RUBRIC.md` (`B9`–`B12`), update unit/integration tests, run 3-tier rubric + `make eval`, and compare against Phase 1 `gemini-3.8-flash` baseline
   - [x] Run `make tf-plan` / `make tf-apply`
   - [x] Raise PR and deploy Staging & Production
+[ ] Phase 3: Fast Spend Forensics for APIs, Gemini & Serverless *(Per-batch gate: docs sync, ADK eval additions, `docs/RUBRIC.md` + `tiered-rubric-loop`, `local-code-review`, and `make eval`)*
+  - [x] Batch 1: Telemetry Accuracy, Accounting Hygiene & Fast Dashboard Baseline
+    - [x] Add a `+2 DAY` `export_time` upper buffer in `get_precomputed_root_cause()` (`agent/finops_agent/app_utils/tools.py`) while keeping `usage_start_time` pinned to the target dates so late-arriving API/Gemini billing rows are not clipped
+    - [x] Replace the hardcoded `["scratch", "dev", "prd", "admin", "video"]` project-name heuristic in `get_today_top_services_and_usage()` with dynamic top-spend projects from the last 7 days of Billing Export
+    - [x] Scope `investigate_today_service_logs()` strictly to spiking/target projects (preventing `max_results=100` truncation across all allowed projects), use Cloud Monitoring `serviceruntime` metrics as the primary API signal, and explicitly disclose when Data Access audit logs are disabled
+    - [x] Exclude/separate `cost_type IN ('tax', 'adjustment')` from anomaly/spike detection and support Gross vs Net (`cost + credits`, direct-discount CUD schema compatible) calculations in `dashboard_data.py` and `get_precomputed_spend_analysis()`
+    - [x] Remove `list_zombie_resources` CAI calls from the hot initial dashboard load in `dashboard_data.py` (keep zombie sweeps on-demand via `InfrastructureAuditor`)
+    - [x] Batch 1 quality gate: sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and affected ADK evals
+  - [x] Batch 2: Core SKU, Hourly & Label Spend Forensics (`RootCauseAnalyst` Overhaul)
+    - [x] Add deterministic `get_spike_forensics(date_str, project_id?, service?)` precomputation tool computing day-over-day and hour-over-hour (`TIMESTAMP_TRUNC(usage_start_time, HOUR)`) deltas grouped by `(project.id, service.description, sku.description, usage.unit, labels)`
+    - [x] Auto-classify top spike movers into Gemini/AI, Serverless (Cloud Run / Functions), BigQuery, External/Google APIs, or Persistent Infra, dispatching the matching forensic probe instead of defaulting to `resource.name` + CAI config history
+    - [x] Generalise Cloud Monitoring and Cloud Audit Log probes to accept arbitrary historical `(start_time, end_time, project_ids)` windows so past spike hours correlate directly with telemetry
+    - [x] Batch 2 quality gate: add `historical_spike_forensics` ADK eval case, sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and `make eval`
+  - [ ] Batch 3: Gemini & Agentic AI Spend Forensics
+    - [ ] Add AI SKU token-economics parser breaking down Gemini / Agent Platform spend into Input, Output, Thinking/Reasoning, Cached, Grounding/Search, and Media SKUs
+    - [ ] Surface AI cost multipliers: effective cache hit ratio, output-to-input / thinking ratio, `>200k` long-context pricing cliff exposure, and model-tier drift (e.g. Flash/Helium vs Pro/Neon)
+    - [ ] Add caller & API-key attribution by correlating Cloud Monitoring `serviceruntime.googleapis.com/api/request_count` (`credential_id`, `method`, `response_code_class`) with Cloud Audit Logs (`principalEmail`), flagging `429`/`5xx` retry storms
+    - [ ] Slice AI spend by billing `labels` / `system_labels` and report percentage of unlabelled "dark AI spend"
+    - [ ] Batch 3 quality gate: add Gemini/AI spike ADK eval case, sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and `make eval`
+  - [ ] Batch 4: Serverless (Cloud Run) & BigQuery Fast Forensics + Unit Economics
+    - [ ] Add Cloud Run forensic probe querying Cloud Monitoring (`container/billable_instance_time`, `request_count` by `revision_name` & `response_code_class`, CPU/memory utilisation), correlating with revision deployments (`ReplaceService`/`CreateService` + deployer `principalEmail`) in Audit Logs, and flagging `min-instances > 0` / always-allocated CPU in non-prod
+    - [ ] Add `get_top_bigquery_cost_jobs(hours=24)` querying `INFORMATION_SCHEMA.JOBS_BY_PROJECT` across active BQ projects/regions (or `JOBS_BY_ORGANIZATION` where permitted) for top jobs by `total_bytes_billed` with `user_email`, `job_id`, `referenced_tables`, `labels`, and truncated SQL
+    - [ ] Add unit-cost vs volume metrics (cost per 1M tokens, per 1k API requests, per TB scanned) to separate healthy traffic growth from efficiency regressions
+    - [ ] Batch 4 quality gate: add Cloud Run/BigQuery forensic ADK eval case, sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and `make eval`
+  - [ ] Batch 5: Blast-Radius Guardrail Audits & Proactive Fast-Burn Alerting
+    - [ ] Add `audit_cost_guardrails` tool auditing top active AI/API/serverless projects for missing Cloud Billing Budgets / Spend Caps (Budgets API), Cloud Run `max-instances` ceilings & request timeouts, BigQuery daily query quotas / `maximum_bytes_billed`, and unrestricted Gemini/Google API keys
+    - [ ] Implement lightweight scheduled hourly intra-day fast-burn anomaly check (Cloud Run Job + Cloud Scheduler) probing Cloud Monitoring burn rates + BQ `INFORMATION_SCHEMA` and pushing a pre-investigated forensic digest with a deep link into FinSavant to Slack/email
+    - [ ] Batch 5 quality gate: add guardrail-audit ADK eval case, sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and `make eval`
+  - [ ] Batch 6: Forensic Investigation UI, A2UI & Eval/Docs Alignment
+    - [ ] Replace the top-level Zombie Waste dashboard KPI card with AI & Serverless Spend Share / Biggest Mover (DoD / WoW %) and add an interactive Gross vs Net (after credits) toggle across dashboard KPIs and Cost Explorer tables
+    - [ ] Add a structured `forensics` A2UI component (hourly spike chart, SKU/unit delta table, caller/revision/query evidence, and 1-click guardrail/`gcloud` action) and wire 1-click drill-down from daily chart peaks and Cost Explorer rows
+    - [ ] Batch 6 quality gate: finalise `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/RUBRIC.md`, UI build/lint, `tiered-rubric-loop`, `local-code-review`, and full `make eval`
 [ ] (Future Phase) Implement Dynamic Server-Side Chart Rendering (PNG) for text-centric channels like Gemini Enterprise
