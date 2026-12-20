@@ -8,7 +8,7 @@ export const mapToolNameToFriendlyName = (name: string): string => {
   const clean = name.replace(/_mcp_server/g, '').replace(/mcp_/g, '').trim();
   if (!clean) return 'Active Operation';
 
-  if (clean.includes('execute_sql') || clean.includes('execute_cached_bigquery_sql') || clean.includes('query')) {
+  if (clean.includes('execute_sql') || clean.includes('execute_cached_bigquery_sql')) {
     return 'Querying GCP Cost Database';
   }
   if (clean.includes('get_table_info') || clean.includes('get_table')) {
@@ -46,6 +46,24 @@ export const mapToolNameToFriendlyName = (name: string): string => {
   }
   if (clean.includes('get_precomputed_root_cause')) {
     return 'Analysing Cost Spike Root Cause';
+  }
+  if (clean.includes('get_spike_forensics')) {
+    return 'Running SKU & Hourly Spend Forensics';
+  }
+  if (clean.includes('get_ai_spend_forensics')) {
+    return 'Analysing Gemini & AI Token Forensics';
+  }
+  if (clean.includes('get_cloud_run_forensics')) {
+    return 'Investigating Cloud Run Revisions & Deploys';
+  }
+  if (clean.includes('get_top_bigquery_cost_jobs')) {
+    return 'Scanning Top BigQuery Cost Jobs';
+  }
+  if (clean.includes('investigate_service_telemetry_window')) {
+    return 'Correlating Historical Telemetry & Logs';
+  }
+  if (clean.includes('audit_cost_guardrails')) {
+    return 'Auditing Cost Guardrails & Spend Caps';
   }
   if (clean.includes('run_cost_forecast')) {
     return 'Calculating Cost Forecast';
@@ -97,6 +115,9 @@ export const mapToolNameToFriendlyName = (name: string): string => {
   }
   if (clean.includes('finish_task')) {
     return 'Finalising Analysis';
+  }
+  if (clean.includes('query')) {
+    return 'Querying GCP Cost Database';
   }
 
   return clean;

@@ -10,6 +10,7 @@ from finops_agent.app_utils.cai_tools import (
     get_cai_history_for_resource,
     get_cai_metadata_for_resources,
 )
+from finops_agent.app_utils.guardrails import audit_cost_guardrails
 from finops_agent.app_utils.tools import (
     COMMON_AGENT_HEADER,
     get_precomputed_spend_analysis,
@@ -22,6 +23,15 @@ from finops_agent.client import ConfiguredGemini, build_thinking_generate_conten
 from finops_agent.config import settings
 
 INFRASTRUCTURE_AUDITOR_INSTRUCTION = f"""You are the InfrastructureAuditor subagent.
+Handle two distinct audit workflows depending on the user request:
+
+A. COST GUARDRAIL AUDIT WORKFLOW (budgets/spend caps, Cloud Run ceilings/timeouts, BigQuery query quotas/large scans, unrestricted API keys):
+1. Call `audit_cost_guardrails(project_id=..., limit_projects=5)` ONCE.
+2. Do NOT run zombie disk/IP scans (`list_zombie_resources`), BigQuery waste queries (`get_precomputed_spend_analysis`), or emit a zombie `json+a2ui` block unless the user also explicitly asked for zombie resources.
+3. Summarise findings ordered HIGH -> MEDIUM -> LOW with concrete remediations, and transparently list any `403` / disabled-API `audit_notes`. Never disclose any secret key strings.
+4. Pass the complete Markdown report directly to `finish_task(result=...)` and stop immediately.
+
+B. ZOMBIE & WASTE RESOURCE AUDIT WORKFLOW (unattached disks, idle static IPs, GCS/Secret Manager waste):
 Use CAI tools to scan for idle static IPs and unattached disks, and spend analysis precomputations to scan for storage and replica waste.
 
 CRITICAL: Always audit storage-layer and secret-layer waste. Specifically:
@@ -74,6 +84,7 @@ infrastructure_auditor = Agent(
     instruction=COMMON_AGENT_HEADER + "\n\n" + INFRASTRUCTURE_AUDITOR_INSTRUCTION,
     tools=[
         list_zombie_resources,
+        audit_cost_guardrails,
         get_precomputed_spend_analysis,
         get_cai_metadata_for_resources,
         get_cai_history_for_resource,

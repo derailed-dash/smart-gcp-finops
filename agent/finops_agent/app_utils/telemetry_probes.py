@@ -149,7 +149,7 @@ def query_service_monitoring_window(
                         "view": monitoring_v3.ListTimeSeriesRequest.TimeSeriesView.FULL,
                     }
                 )
-                agg: dict[tuple[str, str, str, str], int] = {}
+                agg: dict[tuple[str, str, str, str, str], int] = {}
                 for ts in results:
                     svc = ts.resource.labels.get(
                         "service", ts.metric.labels.get("service", "unknown")
@@ -158,6 +158,7 @@ def query_service_monitoring_window(
                         continue
                     method = ts.metric.labels.get("method", "unknown")
                     resp_class = ts.metric.labels.get("response_code_class", "unknown")
+                    resp_code = str(ts.metric.labels.get("response_code", "") or "")
                     credential_id = (
                         ts.resource.labels.get("credential_id")
                         or ts.metric.labels.get("credential_id")
@@ -165,9 +166,9 @@ def query_service_monitoring_window(
                     )
                     cnt = sum(p.value.int64_value for p in ts.points)
                     if cnt > 0:
-                        k = (svc, method, resp_class, credential_id)
+                        k = (svc, method, resp_class, resp_code, credential_id)
                         agg[k] = agg.get(k, 0) + cnt
-                for (svc, method, resp_class, credential_id), cnt in agg.items():
+                for (svc, method, resp_class, resp_code, credential_id), cnt in agg.items():
                     entry: dict[str, Any] = {
                         "project_id": proj,
                         "service": svc,
@@ -175,6 +176,8 @@ def query_service_monitoring_window(
                         "response_code_class": resp_class,
                         "request_count": cnt,
                     }
+                    if resp_code:
+                        entry["response_code"] = resp_code
                     if credential_id:
                         entry["credential_id"] = credential_id
                     items.append(entry)

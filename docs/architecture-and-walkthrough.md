@@ -33,6 +33,9 @@ This document serves as the "Blueprint" for the **FinSavant** system (developed 
 | **Default Vertex AI Inferences** | Use Vertex AI mode (`GOOGLE_GENAI_USE_VERTEXAI=True`) with Google Cloud IAM credentials (ADC in local dev, Service Account identity in production) as the primary model inference route, avoiding raw `GEMINI_API_KEY` dependencies for enterprise security and unified billing. |
 | **2-Stage Intra-Day Discovery** | Use BQ `INFORMATION_SCHEMA.JOBS_BY_PROJECT`, intra-day billing partitions, and dynamic top 7-day spend projects (`_get_recent_top_spend_projects`) to discover active top services today (`get_today_top_services_and_usage`), write them to the session blackboard (`state['today_top_services']`), and run scoped per-project Cloud Monitoring `serviceruntime` (primary API signal) + Cloud Audit Log queries (`investigate_today_service_logs`) with explicit Data Access log disclosure. Rationale: Standard GCP Billing Export has a 3 to 12+ hour ingestion delay and Data Access audit logs are disabled by default on many GCP projects. |
 | **Usage-Based Spike Forensics & Accounting Hygiene** | Exclude `cost_type IN ('tax', 'adjustment')` from trends and anomaly detection, support Gross vs Net (`UNNEST(credits)`, direct-discount CUD compatible) on `/api/dashboard?costBasis=gross|net` and `get_precomputed_spend_analysis()`, drop CAI zombie sweeps from the hot initial dashboard load, apply a `+2 DAY` `export_time` upper buffer for late-arriving API/Gemini rows, and route historical spike investigations through `get_spike_forensics()` (SKU/unit/label/hourly deltas + 5-domain dispatch to arbitrary-window `investigate_service_telemetry_window()` or CAI only for `persistent_infra`). Rationale: Most cost spikes stem from APIs, Gemini, and serverless where `resource.name` is `NULL`. |
+| **Gemini & Agentic AI Spend Forensics** | Add `ai_forensics.py` (`parse_ai_sku`, `analyse_ai_sku_economics`, `analyse_ai_caller_attribution`, `get_ai_spend_forensics`) and enrich `gemini_ai` spikes in `get_spike_forensics()`. Rationale: AI bills are driven by hidden multipliers (broken caching, runaway thinking/output, `>200k` cliffs, model-tier drift, `429`/`5xx` retry storms) and unlabelled "dark AI spend" rather than raw request counts. |
+| **Serverless & BigQuery Fast Forensics + Unit Economics** | Add `serverless_forensics.py` (`investigate_cloud_run_forensics`, `get_cloud_run_forensics`, `get_top_bigquery_cost_jobs`, `compute_unit_economics`) using `googleapiclient.discovery` for Cloud Run Admin v2 (no new dependencies) and parallel `INFORMATION_SCHEMA.JOBS_BY_PROJECT` scans; enrich `serverless`/`bigquery` probes and attach `unit_economics` in `get_spike_forensics()`. Rationale: Serverless/warehouse spikes stem from revision configs, idle non-prod warm instances, or expensive SQL scans where `resource.name` is `NULL`, and unit-cost deltas distinguish volume growth from efficiency regressions. |
+| **Blast-Radius Cost Guardrails & Fast-Burn Alerting** | Add `guardrails.py` (`audit_cost_guardrails` using isolated per-thread `googleapiclient` clients under `_DISCOVERY_BUILD_LOCK` and never exposing `keyString`), `fast_burn_monitor.py`, `scripts/fast_burn_alert.py`, and opt-in `deployment/terraform/fast_burn_job.tf` (`enable_fast_burn_alert_job = false`). Route guardrail audits exclusively to `InfrastructureAuditor`. Rationale: Capping blast radius (budgets, Cloud Run ceilings, BQ quotas, restricted API keys) and catching fast burns hourly prevents runaway bills during the 3–12+ hour billing-export lag. |
 | **Conditional Cloud Assist Anomaly Diagnosis** | Trigger Gemini Cloud Assist (`investigate_issue` / `ask_cloud_assist`) conditionally ONLY when `investigate_today_service_logs` detects operational errors (`has_operational_anomaly == True`, error severities, or status code failures) or when explicit operational diagnostics are requested. Rationale: Eliminates unnecessary Cloud Assist MCP execution latency on clean, routine cost queries while preserving deep infrastructure diagnostics when anomalies occur. |
 | **Multi-Threaded Concurrency & TTL Caching** | Parallelise project IAM checks (`ProjectDiscoveryManager.get_user_accessible_projects`), org project searches (`get_projects_in_org`), dashboard metric queries (`get_actual_dashboard_metrics`), active service probes (`investigate_today_active_services`), and unscoped CAI asset history searches (`get_cai_history_for_resource`) using `ThreadPoolExecutor` and thread-safe in-memory TTL caching. Rationale: Eliminates serial gRPC and BigQuery network roundtrip latency, reducing application startup and initial dashboard load time from ~19.3s to < 2.5s (~8x speedup). |
 
@@ -310,6 +313,28 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
   - Computes day-over-day SKU/usage-unit/billing-label deltas and hour-over-hour spikes (`+2 DAY` `export_time` buffer, excluding `tax`/`adjustment`).
   - Reports primary domain (`gemini_ai`, `serverless`, `bigquery`, `external_apis`, or `persistent_infra`), peak spike hour (UTC), matched peak-hour Cloud Monitoring/Audit Log findings (or CAI config history only for `persistent_infra`), and Data Access log disclosures where applicable.
 
+#### Trajectory 3b: Gemini & Agentic AI Spend Forensics
+
+- **User Prompts**: `"Break down my Gemini and Vertex AI spend by token type, cache hit ratio, dark AI spend, and API callers"`.
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Expected Tool Trajectory**:
+  1. `get_ai_spend_forensics(days=7, date_str=..., project_id=..., cost_basis=...)` (AT MOST ONCE).
+  2. `finish_task(result=...)`
+- **Data & Output Contract**:
+  - Reports Input/Cached/Output/Thinking/Grounding/Media breakdown, cache hit ratio, output/thinking ratio, `>200k` long-context exposure, model-tier drift, unlabelled dark AI spend (`labels` + `system_labels`), credential/API-key & principal attribution, `429`/`5xx` retry-storm flags, and Data Access disclosures where applicable.
+
+#### Trajectory 3c: Serverless (Cloud Run) & BigQuery Job Forensics
+
+- **User Prompts**: `"Investigate my Cloud Run revision costs and non-prod min-instances, and show the top most expensive BigQuery queries over the last 24 hours."`.
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Expected Tool Trajectory**:
+  1. `get_cloud_run_forensics(days=7, date_str=..., project_id=..., service_name=...)`
+  2. `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`
+  3. `finish_task(result=...)`
+- **Data & Output Contract**:
+  - Cloud Run: billable instance seconds, request/5xx counts and CPU/memory utilisation per revision, recent revision deployments (`ReplaceService`/`CreateService`/`UpdateService` + deployer `principal`), and non-prod `min-instances > 0` / always-allocated CPU flags (plus permission notes where unavailable).
+  - BigQuery: top jobs by `total_bytes_billed` with `user_email`, `job_id`, `referenced_tables`, `labels`, truncated SQL snippet, `$6.25/TiB` on-demand estimate disclosure, and per-project error notes.
+
 #### Trajectory 4: Zombie Resource Audit
 
 - **User Prompts**: `"Scan for unused resources"`, `"Audit zombie disks and idle IPs"`.
@@ -320,6 +345,16 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
   3. `finish_task(result=...)`
 - **Data & Output Contract**:
   - Populates `state['zombie_resources']`. Output MUST contain Markdown audit report and structured ```json+a2ui ... ``` code block (`recommendations`).
+
+#### Trajectory 4b: Blast-Radius Cost Guardrail Audit
+
+- **User Prompts**: `"Audit my cost guardrails across budgets, Cloud Run max-instances, BigQuery quotas, and unrestricted API keys"`.
+- **Target Subagent**: `InfrastructureAuditor` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Expected Tool Trajectory**:
+  1. `audit_cost_guardrails(project_id=..., limit_projects=5)` (AT MOST ONCE; no zombie sweep unless also requested).
+  2. `finish_task(result=...)`
+- **Data & Output Contract**:
+  - Returns severity-ordered findings (`HIGH` → `MEDIUM` → `LOW`) across Cloud Billing Budgets, Cloud Run ceilings/timeouts/non-prod warm instances, BigQuery daily query quotas/large scans, and unrestricted API keys (never exposing `keyString`), plus transparent `403`/disabled-API `audit_notes`.
 
 #### Trajectory 5: Active Resource Optimization
 
@@ -467,5 +502,5 @@ To bring rich cost trends and cost curves to Gemini Enterprise without building 
    ```
    Gemini Enterprise will automatically fetch and display this high-quality PNG inline within the chat bubble, providing clean cost visualizations without requiring frontend code changes.
 
-For details on how to verify these features — including the 3-tier verification rubric (`B1`–`B14` in [RUBRIC.md](./RUBRIC.md) via `tiered-rubric-loop`) and the FinOps ADK evaluation suite ([finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) via `make eval` and `tests/eval/eval_config.json`) — refer to the [Testing Guide](./testing.md).
+For details on how to verify these features — including the 3-tier verification rubric (`B1`–`B17` in [RUBRIC.md](./RUBRIC.md) via `tiered-rubric-loop`) and the FinOps ADK evaluation suite ([finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) via `make eval` and `tests/eval/eval_config.json`) — refer to the [Testing Guide](./testing.md).
 

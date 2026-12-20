@@ -87,6 +87,25 @@ body {
   height: 100vh;
   width: 100vw;
   background-color: var(--color-bg);
+  transition: grid-template-columns 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-shell.chat-expanded {
+  grid-template-columns: min(920px, 68vw) 1fr;
+}
+
+.app-shell.chat-expanded .message-bubble {
+  max-width: 92%;
+}
+
+@media (max-width: 1100px) {
+  .app-shell.chat-expanded {
+    grid-template-columns: 1fr 0fr;
+  }
+
+  .app-shell.chat-expanded .canvas-panel {
+    display: none;
+  }
 }
 
 /* Left Sidebar - Chat Copilot */
@@ -130,6 +149,46 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* Chat Header Actions (Copy & Expand) */
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.icon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.02);
+  border: var(--border-glow-default);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.icon-action-btn:hover:not(:disabled) {
+  color: var(--color-primary);
+  border: var(--border-glow-active);
+  background: rgba(var(--color-primary-rgb), 0.08);
+  box-shadow: 0 0 8px rgba(var(--color-primary-rgb), 0.12);
+}
+
+.icon-action-btn.active {
+  color: var(--color-primary);
+  border: var(--border-glow-active);
+  background: rgba(var(--color-primary-rgb), 0.12);
+}
+
+.icon-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* Tech indicators & Badges */

@@ -79,3 +79,9 @@ A glassmorphic vertical scanning _visual sync overlay_ triggers automatically wh
 *   **Interactivity**: Moves on hover with a smooth transition (`transition: var(--transition-fast)`), brightening boundaries to `var(--color-primary)` and applying a glowing neon background glow (`rgba(0, 245, 155, 0.04)`).
 *   **Disabled State (Loading Guard)**: Opacity is restricted to `0.5` with a locked pointer indicator (`cursor: not-allowed`). All active hover scaling and background glow animations are completely suppressed to provide intuitive visual gating.
 
+### 7. Expandable Chat Panel, Markdown Copy & Deep-Link Prefill
+
+*   **Expand / Collapse Toggle**: An icon button in the chat header (`Maximize2` / `Minimize2`) toggles `.app-shell.chat-expanded`, widening the chat panel smoothly to `min(920px, 68vw)` on desktop (full-width below `1100px`) and collapsing on `Escape`.
+*   **Copy Chat as Markdown**: A header button (`Copy` / `Check`) formats the conversation via `formatChatAsMarkdown()` (stripping fenced `json+a2ui` blocks for readability) and copies it to the clipboard with a hidden `<textarea>` fallback and 2-second confirmation icon.
+*   **Deep-Link Prompt Prefill**: Reading `?prompt=...` on mount pre-fills the chat composer input and removes the query parameter from browser history without auto-sending, supporting 1-click links from hourly fast-burn alert digests.
+

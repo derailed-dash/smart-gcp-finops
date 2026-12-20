@@ -281,7 +281,10 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
                 rf"\b(?:export_time|usage_start_time|usage_end_time)\s*(?:>=|<=|>|<|=)\s*(?:TIMESTAMP\s*{nested_parens}|TIMESTAMP_SUB\s*{nested_parens}|TIMESTAMP_ADD\s*{nested_parens}|CAST\s*{nested_parens}|DATE_SUB\s*{nested_parens}|TIMESTAMP\s+['\"][^'\"]+['\"]|['\"][^'\"]+['\"]|\bCURRENT_DATE\b|\bCURRENT_TIMESTAMP\b)",
                 re.IGNORECASE,
             )
-            date_filters = date_filter_pattern.findall(sql)
+            # Extract partition filters only from the WHERE clause (never CASE WHEN inside SELECT)
+            where_match = re.search(r"\bWHERE\b", sql, re.IGNORECASE)
+            where_segment = sql[where_match.end() :] if where_match else ""
+            date_filters = date_filter_pattern.findall(where_segment)
             extra_where = " AND ".join(date_filters)
             if not extra_where:
                 extra_where = "export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL 90 DAY))"

@@ -575,4 +575,15 @@ gcloud asset search-all-iam-policies \
     --query="policy:$LOCAL_DEVELOPER_EMAIL"
 ```
 
+## Optional Hourly Fast-Burn Alert Job
+
+An opt-in Cloud Run Job and Cloud Scheduler trigger live in [fast_burn_job.tf](terraform/fast_burn_job.tf) (disabled by default: `enable_fast_burn_alert_job = false`). It invokes [scripts/fast_burn_alert.py](../scripts/fast_burn_alert.py) to probe API volume spikes, `429`/`5xx` error-rate surges, and hourly BigQuery burn, emitting deep links (`/?prompt=...`) back into FinSavant.
+
+- `enable_fast_burn_alert_job` (`bool`, default `false`): Creates `google_cloud_run_v2_job.fast_burn_alert`, `google_cloud_run_v2_job_iam_member.fast_burn_scheduler_invoker` (`roles/run.invoker`), and `google_cloud_scheduler_job.fast_burn_alert_schedule`.
+- `fast_burn_webhook_secret_id` (`string`, default `""`): Optional Secret Manager secret ID holding the HTTPS Slack/webhook URL (mounted via `secret_key_ref`, never stored in plaintext env vars); when empty, the job runs in safe dry-run logging mode.
+- `fast_burn_projects` (`list(string)`, default `[]`): Optional project IDs passed via `FAST_BURN_PROJECTS` (defaults to `GOOGLE_CLOUD_BILLING_PROJECT`).
+- `fast_burn_schedule` (`string`, default `"0 * * * *"`): UTC cron expression for Cloud Scheduler.
+- **Image & IAM notes**: Point the job image at the built BFF container image (which bundles `scripts/fast_burn_alert.py` and runs `python scripts/fast_burn_alert.py` directly on the venv `PATH`). Ensure the App SA has `roles/monitoring.viewer` on monitored projects (and `roles/secretmanager.secretAccessor` on the webhook secret if configured).
+- Local dry-run: `uv run python scripts/fast_burn_alert.py --projects my-project --finsavant-url https://smart-finops-dev.just2good.co.uk`.
+
 For more details on the agent logic, refer to the [Architecture Guide](../docs/architecture-and-walkthrough.md).

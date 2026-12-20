@@ -6,10 +6,11 @@ What:
 
 Why:
     Keeps the ``app_utils`` dependency graph strictly acyclic
-    (``billing_common -> telemetry_probes -> tools -> forensics_tools``) and avoids
-    duplicating accounting hygiene expressions or date-parsing logic.
+    (``billing_common -> telemetry_probes -> tools -> ai_forensics/serverless_forensics -> forensics_tools/guardrails/fast_burn_monitor``)
+    and avoids duplicating accounting hygiene expressions or date-parsing logic.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -72,6 +73,28 @@ def resolve_audit_log_service_id(service_name: str) -> str:
     if "." in service_name and service_name.endswith(".googleapis.com"):
         return service_name
     return service_name
+
+
+def parse_billing_labels(labels_json: Any) -> dict[str, str]:
+    """Parses BigQuery ``TO_JSON_STRING(labels)`` output into a flat ``{key: value}`` dictionary."""
+    if isinstance(labels_json, dict):
+        return {str(k): str(v) for k, v in labels_json.items() if k is not None}
+    if not labels_json or not isinstance(labels_json, str):
+        return {}
+    try:
+        parsed = json.loads(labels_json)
+    except (ValueError, TypeError):
+        return {}
+    if isinstance(parsed, dict):
+        return {str(k): str(v) for k, v in parsed.items() if k is not None}
+    if isinstance(parsed, list):
+        out: dict[str, str] = {}
+        for item in parsed:
+            if isinstance(item, dict) and item.get("key") is not None:
+                val = item.get("value")
+                out[str(item["key"])] = "" if val is None else str(val)
+        return out
+    return {}
 
 
 def resolve_spike_dates(date_str: str, recent_spikes: Any = None) -> tuple[str, str]:

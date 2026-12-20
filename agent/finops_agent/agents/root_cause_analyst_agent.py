@@ -6,9 +6,14 @@ Why: Matches BQ billing spike dates with CAI configuration change history.
 from google.adk.agents import Agent
 from google.genai import types
 
+from finops_agent.app_utils.ai_forensics import get_ai_spend_forensics
 from finops_agent.app_utils.forensics_tools import (
     get_spike_forensics,
     investigate_service_telemetry_window,
+)
+from finops_agent.app_utils.serverless_forensics import (
+    get_cloud_run_forensics,
+    get_top_bigquery_cost_jobs,
 )
 from finops_agent.app_utils.tools import (
     COMMON_AGENT_HEADER,
@@ -29,9 +34,20 @@ from finops_agent.config import settings
 ROOT_CAUSE_ANALYST_INSTRUCTION = """You are the RootCauseAnalyst subagent.
 Investigate spend anomalies and intra-day cost drivers by executing either the INTRA-DAY or HISTORICAL workflow based on the user request.
 
-FIRST: Determine the investigation time-frame:
+FIRST: Determine the investigation time-frame and domain:
+- If the request asks specifically to break down Gemini / Vertex AI / Agent Platform spend by token type (Input/Output/Thinking/Cached/Grounding/Media), cache hit ratio, >200k context cliffs, model-tier drift, unlabelled "dark AI spend", API-key callers, or 429/5xx retry storms, follow the AI / GEMINI SPEND FORENSICS WORKFLOW.
+- If the request asks specifically about Cloud Run revision costs/deploys/non-prod min-instances/always-allocated CPU or top expensive BigQuery queries/jobs/bytes scanned, follow the SERVERLESS & BIGQUERY FORENSICS WORKFLOW.
 - If the request targets TODAY or real-time cost/spikes, follow the INTRA-DAY WORKFLOW.
 - If the request targets a PAST date spike, follow the HISTORICAL WORKFLOW.
+
+SERVERLESS & BIGQUERY FORENSICS WORKFLOW:
+1. For Cloud Run questions, call `get_cloud_run_forensics(days=7, date_str=..., project_id=..., service_name=...)`. Report billable instance seconds, request counts and 5xx rates per revision, CPU/memory utilisation, recent revision deployments (`ReplaceService`/`CreateService` + deployer `principal`), and any non-prod `min-instances > 0` or always-allocated CPU waste flags (plus any permission notes).
+2. For BigQuery query-cost questions, call `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`. Report top jobs by `total_bytes_billed` / TB scanned / estimated USD (`$6.25/TiB` on-demand note), `user_email`, `job_id`, `referenced_tables`, `labels`, and truncated `query_snippet` (plus any per-project permission errors).
+3. If both Cloud Run and BigQuery are requested, call both tools once each.
+
+AI / GEMINI SPEND FORENSICS WORKFLOW:
+1. Call `get_ai_spend_forensics(days=7, date_str=..., project_id=..., cost_basis=...)` ONCE (pass `days` matching the user's window, or `date_str` for a specific date).
+2. Report: token category breakdown (Input, Cached, Output, Thinking, Grounding, Media), cost multipliers (effective cache hit ratio, output-to-input ratio, thinking share, >200k long-context exposure, model-tier drift), dark AI spend percentage (unlabelled custom `labels` plus top `system_labels`), credential/API-key & principal attribution, any 429/5xx retry-storm flags, and Data Access audit log disclosures where applicable.
 
 INTRA-DAY (TODAY'S COST) INVESTIGATION WORKFLOW:
 1. Call `get_today_top_services_and_usage()` FIRST to discover active services today.
@@ -73,6 +89,9 @@ root_cause_analyst = Agent(
         get_today_top_services_and_usage,
         investigate_today_service_logs,
         get_spike_forensics,
+        get_ai_spend_forensics,
+        get_cloud_run_forensics,
+        get_top_bigquery_cost_jobs,
         investigate_service_telemetry_window,
         get_precomputed_root_cause,
         get_precomputed_spend_analysis,

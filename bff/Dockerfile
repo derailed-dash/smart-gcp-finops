@@ -52,6 +52,9 @@ COPY ./bff ./bff
 # Copy the agent package (since BFF imports from it, e.g. for local fallback)
 COPY ./agent/finops_agent ./agent/finops_agent
 
+# Copy operational scripts (e.g. optional hourly fast-burn Cloud Run Job entrypoint)
+COPY ./scripts/fast_burn_alert.py ./scripts/fast_burn_alert.py
+
 # Copy the built frontend static assets from Stage 1
 COPY --from=frontend-builder /app/frontend/dist /code/frontend/dist
 
