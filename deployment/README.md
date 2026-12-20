@@ -46,9 +46,9 @@ There are distinct operational differences in how updates are delivered to each 
 > **Dual Python Project Configurations (`pyproject.toml`):**
 > This repository contains two distinct `pyproject.toml` files:
 > 1. Root [pyproject.toml](../pyproject.toml): Configures the BFF (Backend-for-Frontend) server serving the React UI and API endpoints.
-> 2. Agent [agent/pyproject.toml](../agent/pyproject.toml): Configures the standalone ADK agent environment deployed to Vertex AI Agent Runtime.
+> 2. Agent [agent/pyproject.toml](../agent/pyproject.toml): Configures the standalone ADK agent environment deployed to Agent Runtime.
 >
-> When adding, upgrading, or removing shared dependencies (such as `google-adk`, `google-genai`, or `google-cloud-asset`), developers **must** update both configurations and execute `uv lock` in the root folder to update the lockfile.
+> When adding, upgrading, or removing shared dependencies (such as `google-adk`, `google-genai`, or `google-cloud-asset`), developers **must** update both configurations, run `uv lock` in the root folder, and also regenerate the standalone `agent/uv.lock` (used by `agents-cli deploy` and `agent/Dockerfile` `uv sync --frozen`) in an isolated scratch directory outside the workspace.
 
 To enable the Gemini CLI agent to interact with BigQuery data locally, you must configure a workspace-specific settings file.
 
@@ -200,6 +200,7 @@ The agent and infrastructure are configured using variables in `deployment/terra
 | `google_cloud_billing_project` | The project ID hosting the BigQuery billing dataset (e.g., `finops-admin-123456`). |
 | `billing_export_dataset` | The name of the dataset containing the billing data (e.g., `all_billing_data`). |
 | `google_cloud_organization_id` | (Required) The numeric ID of your Google Cloud Organization. If you do not use an organization, you must set this to an empty string (`""`) in your `env.tfvars` to satisfy Terraform variable validation. |
+| `orgless_monitored_project_ids` | (Optional) List of standalone (orgless) GCP project IDs linked to the billing account that Terraform grants discovery and advisor roles on (`default = []`). Even when using an Organisation, any billing-linked projects outside it must be listed here (or granted manually) to appear in FinSavant. |
 | `google_genai_use_vertexai` | Whether to use Gemini Platform for Gemini (default: `true`). |
 | `google_cloud_location` | The location for Gemini Platform API endpoint calls. Should generally be set to `global` because `gemini-4-neon` and `gemini-helium` are not offered on regional endpoints like `europe-west1`. |
 | `model` | The primary model used for reasoning (default: `gemini-4-neon`). |
@@ -208,25 +209,31 @@ The agent and infrastructure are configured using variables in `deployment/terra
 | `fast_model_thinking_level` | Thinking level for `fast_model` (default: `LOW`). |
 | `cloud_run_staging_min_instances` / `cloud_run_prod_min_instances` | Minimum scaling count for Cloud Run (e.g., `0`). |
 | `cloud_run_staging_max_instances` / `cloud_run_prod_max_instances` | Maximum scaling count for Cloud Run (e.g., `1` for dev, `10` for prod). |
-| `agent_runtime_staging_min_instances` / `agent_runtime_prod_min_instances` | Minimum scaling count for Gemini Enterprise Agent Runtime (e.g., `0`). |
-| `agent_runtime_staging_max_instances` / `agent_runtime_prod_max_instances` | Maximum scaling count for Gemini Enterprise Agent Runtime (e.g., `1` for dev, `10` for prod). |
+| `agent_runtime_staging_min_instances` / `agent_runtime_prod_min_instances` | Minimum scaling count for Agent Runtime (e.g., `0`). |
+| `agent_runtime_staging_max_instances` / `agent_runtime_prod_max_instances` | Maximum scaling count for Agent Runtime (e.g., `1` for dev, `10` for prod). |
 
 These variables are defined in `deployment/terraform/vars/env.tfvars` and are automatically propagated to:
 
-1.  **IAM**: Granting `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the billing project, `roles/billing.viewer` on the Billing Account, and `roles/cloudasset.viewer` on the discovered projects (or the entire Org).
+1.  **IAM**: Granting `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the billing project, `roles/billing.viewer` on the Billing Account, Org-level `roles/cloudasset.viewer`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` (when `google_cloud_organization_id` is set), and per-project `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` on every project in `orgless_monitored_project_ids`.
 2.  **Environment Variables**: Injected into the Cloud Run container as `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_REGION`, `GOOGLE_CLOUD_BILLING_PROJECT`, `BILLING_EXPORT_DATASET`, `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_CLOUD_LOCATION`, `MODEL`, `FAST_MODEL`, and optionally `GOOGLE_CLOUD_ORGANIZATION`.
 3.  **GitHub Actions**: Set as repository variables (`vars.GOOGLE_CLOUD_BILLING_ACCOUNT`, `vars.GOOGLE_CLOUD_BILLING_LOCATION`, etc.) via the GitHub Terraform provider in `github.tf`. These are injected into the CI/CD test environments and passed to `gcloud run deploy --update-env-vars`.
 
 ### FinOps Permissions & Roles
 
-To support the FinOps cross-referencing logic, specific IAM roles are configured for the Application Service Account within `iam.tf`:
+This table is the single source of truth for IAM permissions across identities and scopes (mirroring [terraform/iam.tf](terraform/iam.tf) and [terraform/variables.tf](terraform/variables.tf)):
 
-1.  **Billing Account Project Discovery**: Grants `roles/billing.viewer` at the Billing Account level via `google_billing_account_iam_member` to allow dynamic discovery of associated projects.
-2.  **Asset Inventory Cross-Referencing**:
-    - **With Organization**: If `google_cloud_organization_id` is supplied, grants `roles/cloudasset.viewer` at the Organization level via `google_organization_iam_member`. This provides efficient visibility across the entire estate.
-    - **Local Testing**: Users must ensure their personal Google Identity has `roles/cloudasset.viewer` on target projects to successfully run the agent via `make playground`, and `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the billing project to query billing data.
-3.  **BigQuery Cost Analysis**: Grants `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the centralized Billing Project via `google_project_iam_member`.
-4.  **Active Resource Optimisation**: Grants `roles/geminicloudassist.user` and `roles/cloudaicompanion.user` at the project level to query active resource recommendations via the Gemini Cloud Assist MCP.
+| Identity | Scope | Exact Roles | Managed By | Why Required |
+| :--- | :--- | :--- | :--- | :--- |
+| **App SA** (`smart-gcp-finops-app@finops-admin-{dev,prd}.iam.gserviceaccount.com`) | Billing Account | `roles/billing.viewer` | Terraform (`iam.tf`) | Lists projects linked to `billing_account_id`. |
+| **App SA** | Billing Export Project (`google_cloud_billing_project`) | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` | Terraform (`iam.tf`) | Reads BigQuery billing export tables and executes queries billed to the central project. |
+| **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes Cloud Assist / Recommender MCP tools. |
+| **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`) and live `optimize_costs` rightsizing insights across all org projects. (`roles/cloudaicompanion.user` grants `geminicloudassist.agents.invoke`; `mcp.tools.call` is provided by `roles/geminicloudassist.user` on the deploy/quota projects via `x-goog-user-project`.) |
+| **App SA** | Standalone / Orgless Projects (`orgless_monitored_project_ids`) | `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) once listed in `orgless_monitored_project_ids`; otherwise manual `gcloud` | `roles/cloudasset.viewer` lets `project_discovery.py` inspect IAM policies; **`roles/browser` is mandatory** so `projects.list(filter="lifecycleState:ACTIVE")` confirms the project is active (without it, orgless projects are discovered and then silently pruned back out). `roles/recommender.viewer` and `roles/cloudaicompanion.user` enable live `optimize_costs` insights. |
+| **Local Developer User** (ADC / `LOCAL_DEVELOPER_EMAIL`) | Billing Export Project, Org, and any standalone/orgless projects | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` (billing project); `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` (org & projects); plus `roles/browser` (orgless projects) | Manual (`gcloud` script below) | Required to run `make playground` / `make local-backend` and pass user-level IAM scoping checks. |
+| **CI/CD Runner SA** (`smart-gcp-finops-cb@finops-admin-prd.iam.gserviceaccount.com`) | CI/CD & Deploy Projects | `var.cicd_roles` on CI/CD project; `var.cicd_sa_deployment_required_roles` on Staging/Prod | Terraform (`iam.tf` + `variables.tf`) | Builds images, pushes to Artifact Registry, and deploys Agent Runtime and Cloud Run via GitHub OIDC/WIF. |
+
+> [!WARNING]
+> **Orgless project gotcha (`roles/browser`)**: Org-level `roles/cloudasset.viewer` covers projects *inside* your Google Cloud Organisation, **not** standalone billing-linked projects outside it. When adding an orgless project, granting only `roles/cloudasset.viewer` is **not enough** — you must also grant `roles/browser`, or `project_discovery.py`'s active-project filter (`projects.list(filter="lifecycleState:ACTIVE")`) will omit the project and prune it from the user's dashboard and agent scope.
 
 ## Environment Variable Configuration & Lifecycle
 
@@ -248,7 +255,7 @@ To separate responsibilities and maintain security, the repository uses two dist
 2. **Agent `.env`** (Situated under [agent/.env](../agent/.env)):
    - **Purpose**: Configuration required strictly by the ADK agent runtime.
    - **Scope**: Contains only variables needed at runtime by the agent code (such as models, billing settings, logging levels, and telemetry). It is packaged with the agent during deployment.
-   - **Platform Restrictions**: Note that the Gemini Enterprise Agent Runtime strictly forbids certain platform-reserved variables (like `GOOGLE_CLOUD_PROJECT`) from being set in the environment payload. The deployment tools automatically filter these out when deploying to the Agent Runtime.
+   - **Platform Restrictions**: Note that Agent Runtime strictly forbids certain platform-reserved variables (like `GOOGLE_CLOUD_PROJECT`) from being set in the environment payload. The deployment tools automatically filter these out when deploying to Agent Runtime.
    - **Status**: Kept in sync with `agent/.env.enc` via `git-crypt`.
 
 ### 3. Staging and Production Configuration Mapping
@@ -257,7 +264,7 @@ To separate responsibilities and maintain security, the repository uses two dist
 |--------------------------------------|-----------------------------------|------------------------------------------|---------------|-------------|
 | `project_name` | `vars.CONTAINER_NAME` | N/A | Build Pipeline | Base name for services and containers. |
 | `google_cloud_region` | `vars.REGION` | `GOOGLE_CLOUD_REGION` | BFF & Agent | Google Cloud deployment region. |
-| `google_cloud_location` | `vars.GOOGLE_CLOUD_LOCATION` | `GOOGLE_CLOUD_LOCATION` | BFF & Agent | Gemini Enterprise Agent Platform endpoint location (generally `global`). |
+| `google_cloud_location` | `vars.GOOGLE_CLOUD_LOCATION` | `GOOGLE_CLOUD_LOCATION` | BFF & Agent | Agent Platform endpoint location (generally `global`). |
 | `google_cloud_billing_project` | `vars.GOOGLE_CLOUD_BILLING_PROJECT` | `GOOGLE_CLOUD_BILLING_PROJECT` | BFF & Agent | Project hosting BigQuery billing export. |
 | `billing_export_dataset` | `vars.BILLING_EXPORT_DATASET` | `BILLING_EXPORT_DATASET` | BFF & Agent | Dataset name containing billing tables. |
 | `billing_account_id` | `vars.GOOGLE_CLOUD_BILLING_ACCOUNT` | `GOOGLE_CLOUD_BILLING_ACCOUNT` | BFF & Agent | Billing account ID to analyse. |
@@ -284,17 +291,17 @@ The application uses a **Discovery-Based Architecture** to map the infrastructur
 ### 1. Organization Scope (Recommended for Enterprise)
 
 If `google_cloud_organization_id` is provided in your `env.tfvars`:
-- **IAM**: Terraform attempts to grant `roles/cloudasset.viewer` to the agent's service account at the **Organization level**.
-- **Requirement**: The identity running `terraform apply` **must** have `roles/resourcemanager.organizationAdmin` or equivalent permission to modify Organization-level IAM policies.
-- **Search**: The agent performs efficient, global Asset Inventory searches across the entire organization.
+- **IAM**: Terraform grants `roles/cloudasset.viewer`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` to both Prod and Staging app service accounts at the **Organization level**.
+- **Requirement**: The identity running `terraform apply` **must** have `roles/resourcemanager.organizationAdmin` (or equivalent) to modify Organization-level IAM policies.
+- **Search**: The agent performs efficient global Asset Inventory searches across all projects **inside** the organisation.
 
-### 2. Project List Fallback (Recommended for Org-less Accounts)
+### 2. Standalone / Orgless Projects (Hybrid or Org-less Accounts)
 
-If `google_cloud_organization_id` is set to an empty string (`""`) or if you lack Organization-level permissions:
-- **Discovery**: The agent uses the Cloud Billing API to list all Project IDs associated with the `billing_account_id`.
-- **Inspection IAM**: You **must manually grant** `roles/cloudasset.viewer` to the agent's service account (`smart-gcp-finops-app@...`) on **every project** you want it to inspect.
-- **Terraform Handling**: Terraform automatically handles this for the primary Staging and Production projects managed by this repo.
-- **Search**: The agent iterates through the discovered project list to query assets.
+Even when you **do** have an Organisation, any standalone projects linked to your billing account that sit **outside** the org are NOT covered by Org-level IAM. (The same applies if `google_cloud_organization_id` is `""`.)
+- **Discovery**: The agent discovers billing-linked projects via the Cloud Billing API (`roles/billing.viewer`).
+- **Required Roles**: Each standalone/orgless project needs **both** `roles/cloudasset.viewer` (IAM policy inspection) and `roles/browser` (active-project confirmation via `projects.list(filter="lifecycleState:ACTIVE")`), plus `roles/recommender.viewer` and `roles/cloudaicompanion.user` for live `optimize_costs` insights.
+- **Option A — Recommended (IaC)**: Add the project IDs to `orgless_monitored_project_ids` in `deployment/terraform/vars/env.tfvars` (and `.enc`), then run `make tf-plan && make tf-apply`.
+- **Option B — Manual (`gcloud`)**: Run the [Consolidated IAM Setup Script](#1-consolidated-iam-setup-script) below. (Make sure your active `gcloud` account has `roles/resourcemanager.projectIamAdmin` or `roles/owner` on those standalone projects.)
 
 ## Managing Secrets & Variables
 
@@ -407,18 +414,18 @@ make deploy-cloud-run
 ## CI/CD Pipeline Flow
 
 All of the deployment orchestration steps above are fully automated in our GitHub Actions workflows:
-- **Continuous Integration (Staging)**: Triggers automatically on pushes or merges to `main`. It runs tests, deploys the agent logic to the staging Gemini Enterprise Agent Runtime, extracts the generated runtime ID, and deploys the container to the staging Cloud Run service. (Pull requests against branches only execute quality checks, like linting and pytest tests, but do not trigger any deployments).
-- **Continuous Delivery (Production)**: Triggers manually via the Actions tab. It deploys the verified codebase to the production Agent Runtime, extracts the runtime ID, and deploys the BFF to Production Cloud Run## IAM Permissions & Validation
+- **Continuous Integration (Staging)**: Triggers automatically on pushes or merges to `main`. It runs tests, deploys the agent logic to the staging Agent Runtime, extracts the generated runtime ID, and deploys the container to the staging Cloud Run service. (Pull requests against branches only execute quality checks, like linting and pytest tests, but do not trigger any deployments).
 - **Continuous Delivery (Production)**: Triggers manually via the Actions tab. It deploys the verified codebase to the production Agent Runtime, extracts the runtime ID, and deploys the BFF to Production Cloud Run.
 
 ## IAM Permissions & Validation
-For the agent and the executive dashboard to discover GCP resources, query active recommendations, and run cost audits, the querying developer's account (and the deployed application service account) must have the appropriate IAM roles and enabled APIs across all target projects and the organization.
+For the agent and the executive dashboard to discover GCP resources, query active recommendations, and run cost audits, the querying developer's account (and the deployed application service account) must have the appropriate IAM roles and enabled APIs across the organisation and any standalone/orgless projects.
+
+> [!NOTE]
+> **Terraform already manages all App SA bindings** (including standalone/orgless projects listed in `orgless_monitored_project_ids`). Use the script below for **initial bootstrapping, local developer user grants, or ad-hoc standalone projects** not yet added to `env.tfvars`.
 
 ### 1. Consolidated IAM Setup Script
 
-Use this single Bash script block to apply **all** required organization-level and project-level permissions for both your local developer user identity and the application service accounts (Dev and Prod).
-
-Set the environment variables at the top of the block before running:
+Set the environment variables at the top of the block before running. Each command is idempotent (`--condition=None`):
 
 ```bash
 # ==============================================================================
@@ -429,50 +436,58 @@ export DEVELOPER_EMAIL="real.dazbo@gmail.com"     # Primary developer user email
 export DEVECO_EMAIL="derailed.dash@gmail.com"    # Backup/co-developer user email
 export DEV_PROJECT="finops-admin-dev"             # Staging/Dev project ID
 export PROD_PROJECT="finops-admin-prd"            # Production project ID
-export SCRATCH_PROJECT="scratch-dev-428715"       # Standalone scratch project ID
 
 # App Service Account emails (created by Terraform)
 export DEV_SA_EMAIL="smart-gcp-finops-app@${DEV_PROJECT}.iam.gserviceaccount.com"
 export PROD_SA_EMAIL="smart-gcp-finops-app@${PROD_PROJECT}.iam.gserviceaccount.com"
 
-# Arrays of members and projects for loops
+# Arrays of members and standalone (orgless) billing-linked projects
 export MEMBERS=(
   "user:${DEVELOPER_EMAIL}"
   "user:${DEVECO_EMAIL}"
   "serviceAccount:${DEV_SA_EMAIL}"
   "serviceAccount:${PROD_SA_EMAIL}"
 )
-export PROJECTS=(
-  "${DEV_PROJECT}"
-  "${PROD_PROJECT}"
-  "${SCRATCH_PROJECT}"
+export ORGLESS_PROJECTS=(
+  "your-orgless-project-1"
+  "your-orgless-project-2"
 )
 
 # ==============================================================================
-# 1. Organization-Level Permissions
+# 1. Organization-Level Permissions (covers all projects INSIDE the org)
 # ==============================================================================
-# - Cloud Asset Viewer: Required for the agent to discover assets across the estate.
-# - Recommender Exporter: Required at the Org level to configure global recommendation exports.
-# - Recommender Viewer: Required to view/query recommendations at the Org scale.
+# - roles/cloudasset.viewer: Discover resources and verify user IAM access.
+# - roles/recommender.viewer: Query Recommender rightsizing insights.
+# - roles/cloudaicompanion.user: Invoke Cloud Assist optimize_costs insights.
 # ==============================================================================
 for member in "${MEMBERS[@]}"; do
   echo "Binding Organization-level roles to $member..."
-  gcloud organizations add-iam-policy-binding "$ORG_ID" --member="$member" --role="roles/cloudasset.viewer"
-  gcloud organizations add-iam-policy-binding "$ORG_ID" --member="$member" --role="roles/recommender.exporter"
-  gcloud organizations add-iam-policy-binding "$ORG_ID" --member="$member" --role="roles/recommender.viewer"
+  for role in roles/cloudasset.viewer roles/recommender.viewer roles/cloudaicompanion.user; do
+    gcloud organizations add-iam-policy-binding "$ORG_ID" \
+      --member="$member" \
+      --role="$role" \
+      --condition=None
+  done
 done
 
 # ==============================================================================
-# 2. Project-Level Permissions
+# 2. Standalone / Orgless Project-Level Permissions
 # ==============================================================================
-# - Recommender Viewer: Required to query/view active rightsizing recommendations.
-# - Cloud Asset Viewer: Fallback check for asset scanning in standalone projects.
+# Org-level bindings do NOT inherit to standalone billing-linked projects.
+# - roles/cloudasset.viewer: Verify user IAM access via searchAllIamPolicies.
+# - roles/browser: REQUIRED so projects.list(lifecycleState:ACTIVE) does not
+#   silently prune the orgless project back out during project discovery.
+# - roles/recommender.viewer & roles/cloudaicompanion.user: Live optimize_costs.
 # ==============================================================================
-for proj in "${PROJECTS[@]}"; do
+for proj in "${ORGLESS_PROJECTS[@]}"; do
   for member in "${MEMBERS[@]}"; do
-    echo "Binding Project-level roles to $member on $proj..."
-    gcloud projects add-iam-policy-binding "$proj" --member="$member" --role="roles/recommender.viewer" --condition=None
-    gcloud projects add-iam-policy-binding "$proj" --member="$member" --role="roles/cloudasset.viewer" --condition=None
+    echo "Binding standalone project-level roles to $member on $proj..."
+    for role in roles/cloudasset.viewer roles/browser roles/recommender.viewer roles/cloudaicompanion.user; do
+      gcloud projects add-iam-policy-binding "$proj" \
+        --member="$member" \
+        --role="$role" \
+        --condition=None
+    done
   done
 done
 ```

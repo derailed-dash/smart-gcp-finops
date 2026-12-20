@@ -170,6 +170,12 @@ variable "google_cloud_organization_id" {
   description = "The Google Cloud Organization ID (e.g., 123456789012)."
 }
 
+variable "orgless_monitored_project_ids" {
+  type        = list(string)
+  description = "Optional list of standalone (orgless) GCP project IDs linked to the billing account that FinSavant should discover and monitor."
+  default     = []
+}
+
 variable "google_genai_use_vertexai" {
   type        = bool
   description = "Flag indicating whether to use Vertex AI for Gemini"

@@ -71,6 +71,12 @@ export const mapToolNameToFriendlyName = (name: string): string => {
   if (clean.includes('set_session_value')) {
     return 'Saving Session Context';
   }
+  if (clean.includes('optimize_costs')) {
+    return 'Optimising Cloud Costs & Rightsizing';
+  }
+  if (clean.includes('investigate_issue')) {
+    return 'Investigating Operational Issues';
+  }
   if (clean.includes('ask_cloud_assist') || clean.includes('get_recommendations')) {
     return 'Querying Gemini Cloud Assist';
   }

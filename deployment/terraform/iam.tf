@@ -138,6 +138,44 @@ resource "google_organization_iam_member" "organization_asset_viewer" {
   member = "serviceAccount:${google_service_account.app_sa[each.key].email}"
 }
 
+# 7b. Grant application SA Organization-level Recommender and Cloud Assist roles for live optimize_costs insights.
+# Note: roles/cloudaicompanion.user grants geminicloudassist.agents.invoke; mcp.tools.call comes from
+# roles/geminicloudassist.user on the deploy projects (var.app_sa_roles, used as x-goog-user-project).
+resource "google_organization_iam_member" "organization_advisor_roles" {
+  for_each = {
+    for pair in setproduct(keys(local.deploy_project_ids), ["roles/recommender.viewer", "roles/cloudaicompanion.user"]) :
+    "${pair[0]}-${pair[1]}" => {
+      env  = pair[0]
+      role = pair[1]
+    }
+    if var.google_cloud_organization_id != ""
+  }
+
+  org_id = var.google_cloud_organization_id
+  role   = each.value.role
+  member = "serviceAccount:${google_service_account.app_sa[each.value.env].email}"
+}
+
+# 7c. Grant application SA least-privilege discovery and advisor roles on standalone (orgless) billing-linked projects
+resource "google_project_iam_member" "orgless_project_access" {
+  for_each = {
+    for triple in setproduct(
+      keys(local.deploy_project_ids),
+      toset(var.orgless_monitored_project_ids),
+      ["roles/cloudasset.viewer", "roles/browser", "roles/recommender.viewer", "roles/cloudaicompanion.user"]
+    ) :
+    "${triple[0]}-${triple[1]}-${triple[2]}" => {
+      env     = triple[0]
+      project = triple[1]
+      role    = triple[2]
+    }
+  }
+
+  project = each.value.project
+  role    = each.value.role
+  member  = "serviceAccount:${google_service_account.app_sa[each.value.env].email}"
+}
+
 # 8. Resolve the Vertex AI service agent
 resource "google_project_service_identity" "vertex_sa" {
   provider = google-beta

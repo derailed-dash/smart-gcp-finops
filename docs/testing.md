@@ -161,7 +161,7 @@ EOF
 ```
 
 **Why this matters**: 
-Discovery (the "Map") only finds the project IDs. Inspection (the "Eyes") requires **`roles/cloudasset.viewer`** and the **Cloud Asset API** to be enabled in the target project. Without both, the agent will be able to see that a project exists but will be unable to analyze its resources for FinOps optimizations.
+Discovery (the "Map") only finds the project IDs. Inspection (the "Eyes") requires **`roles/cloudasset.viewer`** and the **Cloud Asset API** to be enabled in the target project — and for **standalone / orgless projects**, you must also grant **`roles/browser`** so `project_discovery.py`'s active-project filter does not prune them back out (see [IAM Permissions & Validation](../deployment/README.md#iam-permissions--validation)). Without these grants, the agent will either omit the project from scope or be unable to analyse its resources for FinOps optimisations.
 
 ### Tool Routing & Cloud Assist Validation (GCA Routing Tree)
 
