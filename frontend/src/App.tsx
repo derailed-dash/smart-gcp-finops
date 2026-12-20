@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { mapToolNameToFriendlyName } from './utils/toolMappings'
+import { formatChatAsMarkdown } from './utils/chatExport'
 import { 
   Send, 
   Terminal, 
@@ -9,7 +10,11 @@ import {
   Sparkles,
   RefreshCw,
   CheckCircle2,
-  Cpu
+  Cpu,
+  Maximize2,
+  Minimize2,
+  Copy,
+  Check
 } from 'lucide-react'
 
 // Define Message types
@@ -49,6 +54,9 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState(false)
   const [streamingReasoning, setStreamingReasoning] = useState('')
   const [streamingText, setStreamingText] = useState('')
+  const [isChatExpanded, setIsChatExpanded] = useState(false)
+  const [copiedChat, setCopiedChat] = useState(false)
+  const copyTimeoutRef = useRef<number | null>(null)
   
   // Right Canvas State (Active Payload)
   const [activePayload, setActivePayload] = useState<any>({
@@ -88,6 +96,76 @@ export default function App() {
   useEffect(() => {
     messageEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, streamingText, streamingReasoning])
+
+  // Prefill chat input from deep-link ?prompt=... query param (without auto-sending)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const promptParam = params.get('prompt')
+    if (promptParam && promptParam.trim()) {
+      setInputText(promptParam.trim())
+      params.delete('prompt')
+      const remaining = params.toString()
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`
+      window.history.replaceState({}, '', cleanUrl)
+    }
+  }, [])
+
+  // Collapse expanded chat drawer on Escape
+  useEffect(() => {
+    if (!isChatExpanded) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsChatExpanded(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isChatExpanded])
+
+  // Clear copy-feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopyChat = async () => {
+    const markdown = formatChatAsMarkdown(messages, isStreaming ? streamingText : '')
+    if (!markdown) return
+    try {
+      let copied = false
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(markdown)
+        copied = true
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = markdown
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        try {
+          textarea.focus()
+          textarea.select()
+          copied = document.execCommand('copy')
+        } finally {
+          document.body.removeChild(textarea)
+        }
+      }
+      if (!copied) return
+      setCopiedChat(true)
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current)
+      }
+      copyTimeoutRef.current = window.setTimeout(() => {
+        setCopiedChat(false)
+        copyTimeoutRef.current = null
+      }, 2000)
+    } catch (err) {
+      console.error('Failed to copy chat contents:', err)
+    }
+  }
 
   // Agent connection status mode (local container fallback vs remote agent runtime)
   const [agentStatus, setAgentStatus] = useState<{ mode: 'local' | 'remote'; agent_runtime_id: string | null }>({
@@ -838,7 +916,7 @@ export default function App() {
   const showProjectColumn = explorerData.some((row: any) => row.project && row.project.trim() !== '');
 
   return (
-    <div className="app-shell">
+    <div className={isChatExpanded ? 'app-shell chat-expanded' : 'app-shell'}>
       {/* LEFT COLUMN: CHAT COPILOT */}
       <aside className="chat-panel">
         <header className="panel-header">
@@ -897,9 +975,31 @@ export default function App() {
               <span> Google Cloud FinOps Intelligence</span>
             </div>
           </div>
-          <div className="status-pill">
-            <span className="status-dot pulse"></span>
-            <span>Live</span>
+          <div className="chat-header-actions">
+            <button
+              type="button"
+              className={`icon-action-btn${copiedChat ? ' active' : ''}`}
+              onClick={handleCopyChat}
+              disabled={messages.length === 0 && !streamingText}
+              title={copiedChat ? 'Copied chat to clipboard' : 'Copy chat as Markdown'}
+              aria-label={copiedChat ? 'Copied chat to clipboard' : 'Copy chat as Markdown'}
+            >
+              {copiedChat ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+            <button
+              type="button"
+              className={`icon-action-btn${isChatExpanded ? ' active' : ''}`}
+              onClick={() => setIsChatExpanded(prev => !prev)}
+              title={isChatExpanded ? 'Restore default chat size' : 'Expand chat window'}
+              aria-label={isChatExpanded ? 'Restore default chat size' : 'Expand chat window'}
+              aria-pressed={isChatExpanded}
+            >
+              {isChatExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+            <div className="status-pill">
+              <span className="status-dot pulse"></span>
+              <span>Live</span>
+            </div>
           </div>
         </header>
 

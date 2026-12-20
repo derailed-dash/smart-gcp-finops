@@ -250,3 +250,27 @@ variable "otel_instrumentation_genai_capture_message_content" {
   default     = "EVENT_ONLY"
 }
 
+variable "enable_fast_burn_alert_job" {
+  type        = bool
+  description = "Enable the scheduled hourly fast-burn anomaly check Cloud Run Job and Cloud Scheduler trigger."
+  default     = false
+}
+
+variable "fast_burn_webhook_secret_id" {
+  type        = string
+  description = "Optional Secret Manager secret ID storing the HTTPS Slack/webhook URL for hourly fast-burn alerts (leave empty for dry-run logging)."
+  default     = ""
+}
+
+variable "fast_burn_projects" {
+  type        = list(string)
+  description = "Optional list of GCP project IDs monitored by the hourly fast-burn job (defaults to GOOGLE_CLOUD_BILLING_PROJECT when empty)."
+  default     = []
+}
+
+variable "fast_burn_schedule" {
+  type        = string
+  description = "Cron schedule (UTC) for the hourly fast-burn Cloud Scheduler job."
+  default     = "0 * * * *"
+}
+
