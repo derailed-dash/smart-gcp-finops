@@ -353,3 +353,27 @@ def test_chat_stream_filters_thought_parts():
     finally:
         if old_runner is not None:
             app.state.runner = old_runner
+
+
+def test_chat_stream_emits_user_facing_text_on_runner_exception():
+    """Verify runner exceptions emit a user-facing text chunk alongside reasoning logs."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.config import Settings
+
+    assert Settings.model_fields["gemini_location"].default == "global"
+
+    mock_runner = MagicMock()
+    mock_runner.run.side_effect = RuntimeError("404 NOT_FOUND: The ReasoningEngine does not exist.")
+
+    old_runner = getattr(app.state, "runner", None)
+    app.state.runner = mock_runner
+    try:
+        with patch.dict("os.environ", {}, clear=True):
+            response = client.post("/api/chat/stream", json={"message": "hello"})
+            assert response.status_code == 200
+            assert "404 NOT_FOUND" in response.text
+            assert "encountered an error while processing your request" in response.text
+    finally:
+        if old_runner is not None:
+            app.state.runner = old_runner

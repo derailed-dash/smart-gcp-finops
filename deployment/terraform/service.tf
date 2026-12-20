@@ -85,7 +85,12 @@ resource "google_cloud_run_v2_service" "app" {
 
       env {
         name  = "GOOGLE_CLOUD_LOCATION"
-        value = lookup(local.env_map, "GOOGLE_CLOUD_LOCATION", var.google_cloud_location)
+        value = lookup(local.env_map, "GOOGLE_CLOUD_REGION", var.google_cloud_region)
+      }
+
+      env {
+        name  = "GEMINI_LOCATION"
+        value = lookup(local.env_map, "GEMINI_LOCATION", var.google_cloud_location)
       }
 
       env {
@@ -212,7 +217,12 @@ resource "google_vertex_ai_reasoning_engine" "agent_engine" {
 
       env {
         name  = "GOOGLE_CLOUD_LOCATION"
-        value = lookup(local.env_map, "GOOGLE_CLOUD_LOCATION", var.google_cloud_location)
+        value = lookup(local.env_map, "GOOGLE_CLOUD_REGION", var.google_cloud_region)
+      }
+
+      env {
+        name  = "GEMINI_LOCATION"
+        value = lookup(local.env_map, "GEMINI_LOCATION", var.google_cloud_location)
       }
 
       env {

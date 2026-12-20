@@ -14,7 +14,8 @@ import {
   Maximize2,
   Minimize2,
   Copy,
-  Check
+  Check,
+  X
 } from 'lucide-react'
 
 // Define Message types
@@ -57,6 +58,8 @@ export default function App() {
   const [isChatExpanded, setIsChatExpanded] = useState(false)
   const [copiedChat, setCopiedChat] = useState(false)
   const copyTimeoutRef = useRef<number | null>(null)
+  const [showScopePopover, setShowScopePopover] = useState(false)
+  const scopePopoverRef = useRef<HTMLDivElement>(null)
   
   // Right Canvas State (Active Payload)
   const [activePayload, setActivePayload] = useState<any>({
@@ -121,6 +124,27 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isChatExpanded])
+
+  // Close scoped-projects popover on outside click or Escape
+  useEffect(() => {
+    if (!showScopePopover) return
+    const handleMouseDown = (event: MouseEvent) => {
+      if (scopePopoverRef.current && !scopePopoverRef.current.contains(event.target as Node)) {
+        setShowScopePopover(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowScopePopover(false)
+      }
+    }
+    document.addEventListener('mousedown', handleMouseDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [showScopePopover])
 
   // Clear copy-feedback timer on unmount
   useEffect(() => {
@@ -648,6 +672,7 @@ export default function App() {
     ? activePayload.data 
     : dashboardData;
   const scopedProjectsCount = dashboardRenderData?.scopedProjectsCount ?? dashboardData?.scopedProjectsCount;
+  const scopedProjects: string[] = dashboardRenderData?.scopedProjects ?? dashboardData?.scopedProjects ?? [];
 
   const currencySymbol = (() => {
     const cur = activePayload?.data?.currency || dashboardData?.currency || 'GBP';
@@ -1310,21 +1335,45 @@ export default function App() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '24px', whiteSpace: 'nowrap' }}>
             {scopedProjectsCount !== undefined && (
-              <span
-                title="Metrics are scoped strictly to GCP projects accessible to both your IAM identity and the app service account. Orgless or standalone projects require explicit roles/cloudasset.viewer and roles/browser grants on the app service account."
-                style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '10px',
-                  color: 'var(--color-tertiary)',
-                  border: '1px solid rgba(0, 229, 255, 0.28)',
-                  background: 'rgba(0, 229, 255, 0.08)',
-                  borderRadius: '999px',
-                  padding: '2px 8px',
-                  cursor: 'help'
-                }}
-              >
-                SCOPED: {scopedProjectsCount} {scopedProjectsCount === 1 ? 'PROJECT' : 'PROJECTS'}
-              </span>
+              <div className="scope-badge-wrapper" ref={scopePopoverRef}>
+                <button
+                  type="button"
+                  className={`scope-badge-btn${showScopePopover ? ' active' : ''}`}
+                  onClick={() => setShowScopePopover(prev => !prev)}
+                  aria-expanded={showScopePopover}
+                  aria-haspopup="dialog"
+                  title="Click to view scoped GCP projects"
+                >
+                  SCOPED: {scopedProjectsCount} {scopedProjectsCount === 1 ? 'PROJECT' : 'PROJECTS'}
+                </button>
+                {showScopePopover && (
+                  <div className="scope-popover" role="dialog" aria-label="Scoped GCP projects">
+                    <div className="scope-popover-header">
+                      <span>Scoped Projects ({scopedProjectsCount})</span>
+                      <button
+                        type="button"
+                        className="scope-popover-close"
+                        onClick={() => setShowScopePopover(false)}
+                        aria-label="Close scoped projects list"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                    <p className="scope-popover-note">
+                      Metrics are restricted to active projects accessible to both your IAM identity and the app service account. Standalone/orgless projects require explicit <code>roles/cloudasset.viewer</code> and <code>roles/browser</code> grants.
+                    </p>
+                    {scopedProjects.length > 0 ? (
+                      <ul className="scope-project-list">
+                        {scopedProjects.map((proj: string) => (
+                          <li key={proj}>{proj}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="scope-popover-empty">No permitted project IDs returned.</p>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
               DATASET: standard_export_bq_prd

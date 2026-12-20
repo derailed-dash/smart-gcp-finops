@@ -236,8 +236,13 @@ def test_count_statistical_anomalies_and_scoped_projects_count():
         mock_client.query.return_value = mock_job
         mock_get_bq_client.return_value = mock_client
 
-        metrics = get_actual_dashboard_metrics(allowed_projects={"proj-a", "proj-b"})
+        metrics = get_actual_dashboard_metrics(allowed_projects={"proj-b", "proj-a"})
         assert metrics["scopedProjectsCount"] == 2
+        assert metrics["scopedProjects"] == ["proj-a", "proj-b"]
+
+        empty_metrics = get_actual_dashboard_metrics(allowed_projects=set())
+        assert empty_metrics["scopedProjectsCount"] == 0
+        assert empty_metrics["scopedProjects"] == []
 
 
 @patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")

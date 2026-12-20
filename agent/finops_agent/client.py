@@ -38,10 +38,12 @@ billing_suffix = settings.google_cloud_billing_account.replace("-", "_")
 standard_table_id = f"{settings.google_cloud_billing_project}.{settings.billing_export_dataset}.gcp_billing_export_v1_{billing_suffix}"
 resource_table_id = f"{settings.google_cloud_billing_project}.{settings.billing_export_dataset}.gcp_billing_export_resource_v1_{billing_suffix}"
 
-# Instantiate global, thread-safe GenAI Client at module level to reuse connection pools
+# Instantiate global, thread-safe GenAI Client at module level to reuse connection pools.
+# Uses settings.gemini_location (default "global") independently of GOOGLE_CLOUD_LOCATION,
+# which must stay regional (e.g. europe-west1) for Agent Runtime session/memory services.
 genai_client = Client(
     vertexai=settings.google_genai_use_vertexai,
-    location=settings.google_cloud_location,
+    location=settings.gemini_location,
     project=settings.google_cloud_project,
 )
 

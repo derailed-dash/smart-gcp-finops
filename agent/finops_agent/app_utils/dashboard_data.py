@@ -132,9 +132,11 @@ def get_actual_dashboard_metrics(
     # 0. Setup access control project filter
     project_filter = ""
     scoped_projects_count: int | None = None
+    scoped_projects_list: list[str] | None = None
     if allowed_projects is not None:
         sanitized_projects = sorted(p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p))
         scoped_projects_count = len(sanitized_projects)
+        scoped_projects_list = sanitized_projects
         if not sanitized_projects:
             project_filter = "AND 1=0"
         else:
@@ -408,4 +410,6 @@ def get_actual_dashboard_metrics(
     }
     if scoped_projects_count is not None:
         payload["scopedProjectsCount"] = scoped_projects_count
+    if scoped_projects_list is not None:
+        payload["scopedProjects"] = scoped_projects_list
     return payload

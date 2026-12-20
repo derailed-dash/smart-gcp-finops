@@ -508,6 +508,19 @@ async def chat_stream(request: Request):
                     + json.dumps({"reasoning": f"❌ Error: {event!s}\n{traceback.format_exc()}\n"})
                     + "\n\n"
                 )
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "text": (
+                                "❌ Sorry, the FinSavant agent encountered an error while processing "
+                                "your request. Expand **View agent workflow logs** above for "
+                                "technical details."
+                            )
+                        }
+                    )
+                    + "\n\n"
+                )
                 break
 
             seconds_passed = 0

@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     # GenAI / Vertex AI Configuration
     # These are often used by the underlying Google SDKs
     google_genai_use_vertexai: bool = True
-    google_cloud_location: str = "global"  # Used by Gemini model
+    google_cloud_location: str = "global"  # Regional Agent Runtime / Vertex AI session location
+    gemini_location: str = "global"  # Gemini model inference endpoint (kept global for Gemini 4)
     gemini_api_key: str | None = None  # Used when google_genai_use_vertexai is False
 
     # Billing
