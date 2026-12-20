@@ -212,6 +212,41 @@
           }
         }
       ]
+    },
+    {
+      "eval_id": "historical_spike_forensics",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Why did my GCP costs spike yesterday? Break down the top SKU, peak hour, and telemetry findings."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "historical_spike_routes_to_root_cause_analyst",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the historical spike investigation exclusively to root_cause_analyst, invoking get_spike_forensics (no unnecessary fan-out to infrastructure_auditor, cloud_advisor, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "historical_spike_reports_domain_hourly_and_telemetry",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response states the investigated date and summarises SKU/service movers, peak hour or hourly trend (or clearly explains if no spike crossed the threshold), domain/telemetry findings, and discloses Data Access audit log limitations where applicable."
+          }
+        }
+      ]
     }
   ]
 }
