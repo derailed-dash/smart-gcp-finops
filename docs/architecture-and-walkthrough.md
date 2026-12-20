@@ -333,7 +333,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
   3. `finish_task(result=...)`
 - **Data & Output Contract**:
   - Cloud Run: billable instance seconds, request/5xx counts and CPU/memory utilisation per revision, recent revision deployments (`ReplaceService`/`CreateService`/`UpdateService` + deployer `principal`), and non-prod `min-instances > 0` / always-allocated CPU flags (plus permission notes where unavailable).
-  - BigQuery: top jobs by `total_bytes_billed` with `user_email`, `job_id`, `referenced_tables`, `labels`, truncated SQL snippet, `$6.25/TB` on-demand estimate disclosure, and per-project error notes.
+  - BigQuery: top jobs by `total_bytes_billed` with `user_email`, `job_id`, `referenced_tables`, `labels`, truncated SQL snippet, `$6.25/TiB` on-demand estimate disclosure, and per-project error notes.
 
 #### Trajectory 4: Zombie Resource Audit
 

@@ -147,7 +147,11 @@ def _check_billing_budgets(
         b_name = str(budget.get("displayName") or budget.get("name") or "unnamed-budget")
         b_filter = budget.get("budgetFilter", {}) or {}
         scoped_projects = b_filter.get("projects") or []
-        if not scoped_projects:
+        if (
+            not scoped_projects
+            and not b_filter.get("services")
+            and not b_filter.get("resourceAncestors")
+        ):
             account_wide_budget = True
         else:
             for sp in scoped_projects:
@@ -351,7 +355,7 @@ def _audit_bigquery_guardrails_project(
                     override_val = (
                         override.get("overrideValue") if isinstance(override, dict) else override
                     )
-                    if str(override_val) != "-1":
+                    if override_val is not None and str(override_val).strip() not in ("", "-1"):
                         has_custom_daily_cap = True
                         break
         if daily_metric_found and not has_custom_daily_cap:
@@ -520,14 +524,16 @@ def audit_cost_guardrails(
             "audit_notes": ["No permitted target projects resolved for cost guardrail audit."],
         }
 
-    ttl_bucket = int(time.time() // 120)
+    now_ts = time.time()
+    ttl_bucket = int(now_ts // 120)
     state = getattr(tool_context, "state", None)
-    cache_key = f"cost_guardrails_{clean_project or 'top'}_{clamped_limit}_{ttl_bucket}"
+    cache_key = f"cost_guardrails_{clean_project or 'top'}_{clamped_limit}"
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
-        if isinstance(cached, dict):
-            logger.info("[BLACKBOARD HIT] Reusing cached cost guardrails '%s'.", cache_key)
-            return cached
+        if isinstance(cached, dict) and isinstance(cached.get("payload"), dict):
+            if now_ts - float(cached.get("cached_at", 0.0)) < 120.0:
+                logger.info("[BLACKBOARD HIT] Reusing cached cost guardrails '%s'.", cache_key)
+                return cached["payload"]
 
     if clean_project:
         target_projects = [clean_project]
@@ -637,7 +643,7 @@ def audit_cost_guardrails(
     }
 
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result
+        state[cache_key] = {"cached_at": now_ts, "payload": result}
         logger.info("[BLACKBOARD WRITE] Saved '%s' to session state.", cache_key)
 
     return result

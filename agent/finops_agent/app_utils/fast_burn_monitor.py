@@ -161,7 +161,7 @@ def evaluate_fast_burn(
         hours=lb_hours,
         project_ids=clean_projects,
         location=location,
-        limit=5,
+        limit=25,
         tool_context=bq_ctx,
     )
     bq_errors = list(bq_res.get("project_errors") or [])

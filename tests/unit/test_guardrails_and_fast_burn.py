@@ -566,3 +566,73 @@ def test_batch5_review_regressions():
     ):
         get_top_bigquery_cost_jobs(hours=24, project_id="proj-a", tool_context=ttl_ctx)
         assert mock_ttl_bq2.call_count == 1
+    # Stable state key overwrites in place rather than leaking expired TTL-bucket keys
+    bq_state_keys = [k for k in ttl_ctx.state if k.startswith("top_bq_jobs_")]
+    assert len(bq_state_keys) == 1
+
+    # 8. Service-scoped budget (empty projects, non-empty services) must NOT count as account-wide
+    #    and consumerOverride with overrideValue=None must NOT count as a custom cap.
+    def fake_build_scoped(service_name, version, credentials=None, cache_discovery=False):
+        api = MagicMock()
+        if service_name == "billingbudgets":
+            req = MagicMock()
+            req.execute.return_value = {
+                "budgets": [
+                    {
+                        "displayName": "Gemini Only Budget",
+                        "budgetFilter": {"services": ["services/A1E8-BE35-7EBC"]},
+                        "thresholdRules": [{"thresholdPercent": 0.5}],
+                        "notificationsRule": {"pubsubTopic": "projects/p/topics/t"},
+                    }
+                ]
+            }
+            api.billingAccounts.return_value.budgets.return_value.list.return_value = req
+        elif service_name == "cloudresourcemanager":
+            req = MagicMock()
+            req.execute.return_value = {"projectId": "proj-scoped", "projectNumber": "424242"}
+            api.projects.return_value.get.return_value = req
+        elif service_name == "run":
+            req = MagicMock()
+            req.execute.return_value = {"services": []}
+            api.projects.return_value.locations.return_value.services.return_value.list.return_value = req
+        elif service_name == "serviceusage":
+            req = MagicMock()
+            req.execute.return_value = {
+                "metrics": [
+                    {
+                        "metric": "bigquery.googleapis.com/quota/query/usage",
+                        "displayName": "Query usage per day",
+                        "consumerQuotaLimits": [
+                            {"quotaBuckets": [{"consumerOverride": {"overrideValue": None}}]}
+                        ],
+                    }
+                ]
+            }
+            api.services.return_value.consumerQuotaMetrics.return_value.list.return_value = req
+        elif service_name == "apikeys":
+            req = MagicMock()
+            req.execute.return_value = {"keys": []}
+            api.projects.return_value.locations.return_value.keys.return_value.list.return_value = (
+                req
+            )
+        return api
+
+    scoped_ctx = _make_tool_context(allowed_projects=["proj-scoped"])
+    with (
+        patch("google.auth.default", return_value=(MagicMock(), "proj-scoped")),
+        patch("googleapiclient.discovery.build", side_effect=fake_build_scoped),
+        patch("finops_agent.app_utils.guardrails.execute_cached_bigquery_sql", return_value=[]),
+        patch("finops_agent.app_utils.guardrails.settings") as mock_settings,
+    ):
+        mock_settings.google_cloud_billing_account = "000000-111111-222222"
+        mock_settings.google_cloud_billing_location = "US"
+        mock_settings.google_cloud_billing_project = "proj-scoped"
+        scoped_res = audit_cost_guardrails(project_id="proj-scoped", tool_context=scoped_ctx)
+
+    assert any(
+        f["category"] == "billing_budget"
+        and f["project_id"] == "proj-scoped"
+        and f["severity"] == "HIGH"
+        for f in scoped_res["findings"]
+    )
+    assert any(f["category"] == "bigquery_quota" for f in scoped_res["findings"])

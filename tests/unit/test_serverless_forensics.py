@@ -182,6 +182,10 @@ def test_investigate_cloud_run_forensics_metrics_deploys_and_nonprod_flags():
         )
 
     assert mock_build.call_count == 2  # Isolated non-thread-safe discovery client per project
+    assert all(
+        'resource.type = "cloud_run_revision"' in call.kwargs["request"]["filter"]
+        for call in mock_mon_client.list_time_series.call_args_list
+    )
     assert mock_log_client.list_entries.call_args.kwargs.get("order_by") == "timestamp desc"
     assert res["target_projects"] == ["proj-dev", "proj-prod"]
     assert len(res["revision_metrics"]) == 2

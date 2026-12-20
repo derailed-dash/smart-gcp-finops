@@ -42,7 +42,7 @@ FIRST: Determine the investigation time-frame and domain:
 
 SERVERLESS & BIGQUERY FORENSICS WORKFLOW:
 1. For Cloud Run questions, call `get_cloud_run_forensics(days=7, date_str=..., project_id=..., service_name=...)`. Report billable instance seconds, request counts and 5xx rates per revision, CPU/memory utilisation, recent revision deployments (`ReplaceService`/`CreateService` + deployer `principal`), and any non-prod `min-instances > 0` or always-allocated CPU waste flags (plus any permission notes).
-2. For BigQuery query-cost questions, call `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`. Report top jobs by `total_bytes_billed` / TB scanned / estimated USD (`$6.25/TB` on-demand note), `user_email`, `job_id`, `referenced_tables`, `labels`, and truncated `query_snippet` (plus any per-project permission errors).
+2. For BigQuery query-cost questions, call `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`. Report top jobs by `total_bytes_billed` / TB scanned / estimated USD (`$6.25/TiB` on-demand note), `user_email`, `job_id`, `referenced_tables`, `labels`, and truncated `query_snippet` (plus any per-project permission errors).
 3. If both Cloud Run and BigQuery are requested, call both tools once each.
 
 AI / GEMINI SPEND FORENSICS WORKFLOW:

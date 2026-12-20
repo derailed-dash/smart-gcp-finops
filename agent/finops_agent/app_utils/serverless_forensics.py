@@ -175,7 +175,7 @@ def _query_cloud_run_monitoring_project(
     ]
 
     for key, metric_type in metric_specs:
-        flt = f'metric.type = "{metric_type}"{svc_filter}'
+        flt = f'metric.type = "{metric_type}" AND resource.type = "cloud_run_revision"{svc_filter}'
         try:
             series = m_client.list_time_series(
                 request={
@@ -765,16 +765,16 @@ def get_top_bigquery_cost_jobs(
     else:
         cache_scope = "all"
 
-    ttl_bucket = int(time.time() // LIVE_JOBS_CACHE_TTL_SECONDS)
+    now_ts = time.time()
+    ttl_bucket = int(now_ts // LIVE_JOBS_CACHE_TTL_SECONDS)
     state = getattr(tool_context, "state", None)
-    cache_key = (
-        f"top_bq_jobs_{clamped_hours}h_{clamped_limit}_{cache_scope}_{bq_region}_{ttl_bucket}"
-    )
+    cache_key = f"top_bq_jobs_{clamped_hours}h_{clamped_limit}_{cache_scope}_{bq_region}"
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
-        if isinstance(cached, dict):
-            logger.info("[BLACKBOARD HIT] Reusing cached BigQuery top jobs '%s'.", cache_key)
-            return cached
+        if isinstance(cached, dict) and isinstance(cached.get("payload"), dict):
+            if now_ts - float(cached.get("cached_at", 0.0)) < LIVE_JOBS_CACHE_TTL_SECONDS:
+                logger.info("[BLACKBOARD HIT] Reusing cached BigQuery top jobs '%s'.", cache_key)
+                return cached["payload"]
 
     if clean_project:
         target_projects = [clean_project]
@@ -901,7 +901,7 @@ LIMIT {clamped_limit};
     }
 
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result
+        state[cache_key] = {"cached_at": now_ts, "payload": result}
         logger.info("[BLACKBOARD WRITE] Saved '%s' to session state.", cache_key)
 
     return result
