@@ -8,7 +8,7 @@ from google.genai import types
 
 from finops_agent.app_utils.mcp_config import dev_knowledge_mcp_toolset
 from finops_agent.app_utils.tools import COMMON_AGENT_HEADER
-from finops_agent.client import ConfiguredGemini
+from finops_agent.client import ConfiguredGemini, build_thinking_generate_content_config
 from finops_agent.config import settings
 
 KNOWLEDGE_ASSISTANT_INSTRUCTION = """You are the KnowledgeAssistant subagent.
@@ -27,7 +27,10 @@ knowledge_assistant = Agent(
     model=ConfiguredGemini(
         model=settings.fast_model,
         retry_options=types.HttpRetryOptions(attempts=3),
-        use_interactions_api=False,
+        use_interactions_api=True,
+    ),
+    generate_content_config=build_thinking_generate_content_config(
+        settings.fast_model_thinking_level
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + KNOWLEDGE_ASSISTANT_INSTRUCTION,
     tools=[

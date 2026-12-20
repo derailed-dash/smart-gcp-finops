@@ -211,6 +211,20 @@ resource "github_actions_variable" "fast_model" {
   depends_on    = [github_repository.repo]
 }
 
+resource "github_actions_variable" "model_thinking_level" {
+  repository    = var.repository_name
+  variable_name = "MODEL_THINKING_LEVEL"
+  value         = lookup(local.env_map, "MODEL_THINKING_LEVEL", var.model_thinking_level)
+  depends_on    = [github_repository.repo]
+}
+
+resource "github_actions_variable" "fast_model_thinking_level" {
+  repository    = var.repository_name
+  variable_name = "FAST_MODEL_THINKING_LEVEL"
+  value         = lookup(local.env_map, "FAST_MODEL_THINKING_LEVEL", var.fast_model_thinking_level)
+  depends_on    = [github_repository.repo]
+}
+
 resource "github_actions_variable" "google_cloud_organization" {
   repository    = var.repository_name
   variable_name = "GOOGLE_CLOUD_ORGANIZATION"

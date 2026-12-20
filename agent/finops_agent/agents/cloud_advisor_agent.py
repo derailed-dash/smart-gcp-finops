@@ -12,7 +12,7 @@ from finops_agent.app_utils.tools import (
     get_session_value,
 )
 from finops_agent.app_utils.typing import TaskOutput
-from finops_agent.client import ConfiguredGemini
+from finops_agent.client import ConfiguredGemini, build_thinking_generate_content_config
 from finops_agent.config import settings
 
 CLOUD_ADVISOR_INSTRUCTION = """You are the CloudAdvisor subagent.
@@ -38,7 +38,13 @@ cloud_advisor = Agent(
     model=ConfiguredGemini(
         model=settings.fast_model,
         retry_options=types.HttpRetryOptions(attempts=3),
+        # Workaround for upstream google-adk 2.17.1 bug: _get_current_turn_contents()
+        # returns [] on turn 2+ for mode="task" subagents when previous_interaction_id
+        # is set inside an isolation_scope, dropping all tool responses.
         use_interactions_api=False,
+    ),
+    generate_content_config=build_thinking_generate_content_config(
+        settings.fast_model_thinking_level
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + CLOUD_ADVISOR_INSTRUCTION,
     tools=[

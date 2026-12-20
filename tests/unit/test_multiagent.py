@@ -55,7 +55,10 @@ def test_subagent_prompts_have_no_unresolved_placeholders():
 
 
 def test_subagents_have_correct_modes_and_interactions_config():
-    """Verify each subagent is instantiated with the correct mode and has interactions API disabled."""
+    """Verify agents use Interactions API, externalised thinking levels, and implicit caching only."""
+    from finops_agent.agent import app
+    from google.genai import types
+
     subagents_dict = {sa.name: sa for sa in root_agent.sub_agents}
 
     # Modes
@@ -65,11 +68,32 @@ def test_subagents_have_correct_modes_and_interactions_config():
     assert subagents_dict["knowledge_assistant"].mode == "single_turn"
     assert subagents_dict["root_cause_analyst"].mode == "task"
 
-    # use_interactions_api must be False for all subagents
+    # Explicit ContextCacheConfig must be removed (Gemini 4 / Helium use implicit caching only)
+    assert app.context_cache_config is None
+
+    # use_interactions_api is True on root_agent and single_turn knowledge_assistant,
+    # and False on mode="task" subagents due to an upstream google-adk 2.17.1 bug
+    # where _get_current_turn_contents() drops tool responses inside isolation_scope.
+    assert root_agent.model.use_interactions_api is True
+    assert (
+        root_agent.generate_content_config.thinking_config.thinking_level == types.ThinkingLevel.LOW
+    )
+
+    reasoning_agents = {"billing_explorer", "infrastructure_auditor", "root_cause_analyst"}
+    fast_agents = {"cloud_advisor", "knowledge_assistant"}
+    interactions_enabled_subagents = {"knowledge_assistant"}
+
     for name, sa in subagents_dict.items():
-        assert sa.model.use_interactions_api is False, (
-            f"Subagent {name} must have use_interactions_api set to False"
+        expected_interactions = name in interactions_enabled_subagents
+        assert sa.model.use_interactions_api is expected_interactions, (
+            f"Subagent {name} must have use_interactions_api={expected_interactions}"
         )
+        expected_level = (
+            types.ThinkingLevel.MEDIUM if name in reasoning_agents else types.ThinkingLevel.LOW
+        )
+        assert name in reasoning_agents | fast_agents
+        assert sa.generate_content_config is not None
+        assert sa.generate_content_config.thinking_config.thinking_level == expected_level
 
 
 def test_coordinator_exposes_no_direct_domain_tools():
@@ -121,7 +145,7 @@ async def test_telemetry_plugin_callbacks():
 
     # Test before_model_callback
     mock_request = MagicMock(spec=LlmRequest)
-    mock_request.model = "gemini-3.6-flash"
+    mock_request.model = "gemini-4-neon"
     res_model = await plugin.before_model_callback(
         callback_context=mock_ctx, llm_request=mock_request
     )
@@ -308,7 +332,11 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
     )
     infra_block = 'Zombie summary.\n```json+a2ui\n{"type": "recommendations", "data": []}\n```'
 
-    def _run_chain(subagent_responses: list[tuple[str, dict[str, str]]]) -> str:
+    def _run_chain(
+        subagent_responses: list[tuple[str, dict[str, str]]],
+        include_root_fc: bool = False,
+        call_ids: dict[str, str | None] | None = None,
+    ) -> CallbackContext:
         user_ev = MagicMock()
         user_ev.author = "user"
         user_ev.role = "user"
@@ -318,12 +346,33 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
         user_ev.get_function_calls.return_value = []
         user_ev.get_function_responses.return_value = []
 
+        events = [user_ev]
+        fcs = []
         frs = []
-        for name, payload in subagent_responses:
+        for idx, (name, payload) in enumerate(subagent_responses):
+            call_id = call_ids[name] if call_ids and name in call_ids else f"call-{idx}"
+            fc = MagicMock()
+            fc.id = call_id
+            fc.name = name
+            fcs.append(fc)
+
             fr = MagicMock()
+            fr.id = call_id
             fr.name = name
             fr.response = payload
             frs.append(fr)
+
+        if include_root_fc:
+            fc_ev = MagicMock()
+            fc_ev.author = "root_agent"
+            fc_ev.role = "model"
+            fc_ev.content = types.Content(
+                role="model",
+                parts=[types.Part(text="thinking...", thought=True)],
+            )
+            fc_ev.get_function_calls.return_value = fcs
+            fc_ev.get_function_responses.return_value = []
+            events.append(fc_ev)
 
         resp_ev = MagicMock()
         resp_ev.author = "user"
@@ -331,12 +380,13 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
         resp_ev.content = types.Content(role="user", parts=[])
         resp_ev.get_function_calls.return_value = []
         resp_ev.get_function_responses.return_value = frs
+        events.append(resp_ev)
 
         ctx = MagicMock(spec=CallbackContext)
         ctx.agent_name = "root_agent"
         ctx.user_id = "test-user@example.com"
         ctx.state = {"allowed_projects": ["proj-1"]}
-        ctx.session = MagicMock(id="sess-chain", events=[user_ev, resp_ev])
+        ctx.session = MagicMock(id="sess-chain", events=events)
 
         return ctx
 
@@ -348,12 +398,37 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
     assert isinstance(resp_single, LlmResponse)
     assert billing_block in resp_single.content.parts[0].text
 
-    # Multi-subagent turn (including 'output' key fallback)
+    # Realistic [user_ev, root_agent_fc_ev, resp_ev] sequence — consolidated FC must be stripped
+    ctx_with_fc = _run_chain(
+        [("billing_explorer", {"result": billing_block})],
+        include_root_fc=True,
+    )
+    await before_agent_clean_history(ctx_with_fc)
+    assert len(ctx_with_fc.session.events) == 1
+    assert ctx_with_fc.session.events[0].author == "user"
+    resp_with_fc = await before_model_bypass(ctx_with_fc)
+    assert isinstance(resp_with_fc, LlmResponse)
+    assert billing_block in resp_with_fc.content.parts[0].text
+
+    # Fallback name-matching when call IDs are None
+    ctx_no_ids = _run_chain(
+        [("billing_explorer", {"result": billing_block})],
+        include_root_fc=True,
+        call_ids={"billing_explorer": None},
+    )
+    await before_agent_clean_history(ctx_no_ids)
+    assert len(ctx_no_ids.session.events) == 1
+    resp_no_ids = await before_model_bypass(ctx_no_ids)
+    assert isinstance(resp_no_ids, LlmResponse)
+    assert billing_block in resp_no_ids.content.parts[0].text
+
+    # Multi-subagent turn (including 'output' key fallback) with root_agent FC event
     ctx_multi = _run_chain(
         [
             ("billing_explorer", {"task_result": billing_block}),
             ("infrastructure_auditor", {"output": infra_block}),
-        ]
+        ],
+        include_root_fc=True,
     )
     await before_agent_clean_history(ctx_multi)
     assert len(ctx_multi.session.events) == 1

@@ -13,7 +13,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from google.adk.agents import Agent
-from google.adk.agents.context_cache_config import ContextCacheConfig
 from google.adk.apps import App
 from google.genai import types
 
@@ -42,6 +41,7 @@ from finops_agent.callbacks import (
 # Expose shared variables and models for other parts of the application
 from finops_agent.client import (
     ConfiguredGemini,
+    build_thinking_generate_content_config,
     genai_client,  # noqa: F401
 )
 from finops_agent.config import settings
@@ -86,7 +86,10 @@ root_agent = Agent(
     model=ConfiguredGemini(
         model=settings.fast_model,
         retry_options=types.HttpRetryOptions(attempts=3),
-        use_interactions_api=False,
+        use_interactions_api=True,
+    ),
+    generate_content_config=build_thinking_generate_content_config(
+        settings.fast_model_thinking_level
     ),
     instruction=AGENT_INSTRUCTION,
     tools=[],
@@ -110,10 +113,5 @@ root_agent = Agent(
 app = App(
     root_agent=root_agent,
     name="finops_agent",
-    context_cache_config=ContextCacheConfig(
-        min_tokens=2048,  # Trigger caching for large prompts/histories on Vertex AI / Gemini
-        ttl_seconds=600,  # Store the cache for up to 10 minutes
-        cache_intervals=10,  # Refresh after 10 turns
-    ),
     plugins=[DefensiveToolErrorPlugin(), FinOpsTelemetryPlugin()],
 )

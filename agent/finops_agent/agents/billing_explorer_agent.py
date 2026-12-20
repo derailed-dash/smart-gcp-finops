@@ -19,6 +19,7 @@ from finops_agent.app_utils.typing import TaskOutput
 from finops_agent.client import (
     ConfiguredGemini,
     bigquery_toolset,
+    build_thinking_generate_content_config,
 )
 from finops_agent.config import settings
 
@@ -89,8 +90,12 @@ billing_explorer = Agent(
     model=ConfiguredGemini(
         model=settings.model,
         retry_options=types.HttpRetryOptions(attempts=3),
+        # Workaround for upstream google-adk 2.17.1 bug: _get_current_turn_contents()
+        # returns [] on turn 2+ for mode="task" subagents when previous_interaction_id
+        # is set inside an isolation_scope, dropping all tool responses.
         use_interactions_api=False,
     ),
+    generate_content_config=build_thinking_generate_content_config(settings.model_thinking_level),
     instruction=COMMON_AGENT_HEADER + "\n\n" + BILLING_EXPLORER_INSTRUCTION,
     tools=[
         get_today_top_services_and_usage,

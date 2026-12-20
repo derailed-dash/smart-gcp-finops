@@ -18,7 +18,7 @@ from finops_agent.app_utils.tools import (
 )
 from finops_agent.app_utils.typing import TaskOutput
 from finops_agent.app_utils.zombie_tools import list_zombie_resources
-from finops_agent.client import ConfiguredGemini
+from finops_agent.client import ConfiguredGemini, build_thinking_generate_content_config
 from finops_agent.config import settings
 
 INFRASTRUCTURE_AUDITOR_INSTRUCTION = f"""You are the InfrastructureAuditor subagent.
@@ -61,8 +61,12 @@ infrastructure_auditor = Agent(
     model=ConfiguredGemini(
         model=settings.model,
         retry_options=types.HttpRetryOptions(attempts=3),
+        # Workaround for upstream google-adk 2.17.1 bug: _get_current_turn_contents()
+        # returns [] on turn 2+ for mode="task" subagents when previous_interaction_id
+        # is set inside an isolation_scope, dropping all tool responses.
         use_interactions_api=False,
     ),
+    generate_content_config=build_thinking_generate_content_config(settings.model_thinking_level),
     instruction=COMMON_AGENT_HEADER + "\n\n" + INFRASTRUCTURE_AUDITOR_INSTRUCTION,
     tools=[
         list_zombie_resources,

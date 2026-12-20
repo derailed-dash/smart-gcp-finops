@@ -4,15 +4,18 @@ Why: Prevents circular dependencies between the main orchestrator and the subage
 How: Exports standard table IDs, ConfiguredGemini, and bigquery_toolset.
 """
 
+import logging
 import os
 from typing import Any
 
 import google.auth
 from google.adk.integrations.bigquery import BigQueryCredentialsConfig, BigQueryToolset
 from google.adk.models import Gemini
-from google.genai import Client
+from google.genai import Client, types
 
 from finops_agent.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Ensure critical environment variables are set for the underlying SDKs
 if settings.google_cloud_project:
@@ -51,12 +54,35 @@ class ConfiguredGemini(Gemini):
         return genai_client
 
 
+def resolve_thinking_level(level_name: str) -> types.ThinkingLevel:
+    """Normalises and validates a ThinkingLevel name, falling back to LOW."""
+    normalised = level_name.strip().upper()
+    level = getattr(types.ThinkingLevel, normalised, None)
+    if (
+        not isinstance(level, types.ThinkingLevel)
+        or level == types.ThinkingLevel.THINKING_LEVEL_UNSPECIFIED
+    ):
+        logger.warning(
+            "Invalid thinking level '%s'; falling back to ThinkingLevel.LOW.", level_name
+        )
+        return types.ThinkingLevel.LOW
+    return level
+
+
+def build_thinking_generate_content_config(level_name: str) -> types.GenerateContentConfig:
+    """Builds a GenerateContentConfig carrying the requested ThinkingLevel."""
+    return types.GenerateContentConfig(
+        thinking_config=types.ThinkingConfig(thinking_level=resolve_thinking_level(level_name)),
+    )
+
+
 # Configure native BigQuery Toolset using Application Default Credentials (ADC)
 credentials, _ = google.auth.default()
 credentials_config = BigQueryCredentialsConfig(credentials=credentials)
 
 
 EXCLUDED_BQ_TOOL_KEYWORDS = {"execute", "query", "forecast", "anomalies"}
+
 
 def bq_tool_filter(tool: Any, ctx: Any = None) -> bool:
     """Excludes certain BigQuery tools from the exposed tool list to prevent bypass of custom tools."""
