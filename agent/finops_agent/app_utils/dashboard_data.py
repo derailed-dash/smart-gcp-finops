@@ -25,8 +25,14 @@ from typing import Any
 
 from google.cloud import bigquery
 
+from finops_agent.app_utils.billing_common import (
+    NET_COST_SQL_EXPR,
+    NON_USAGE_COST_TYPE_FILTER,
+    get_cost_sql_expr,
+    normalise_cost_basis,
+    numeric_or_default,
+)
 from finops_agent.app_utils.tools import _get_bq_client
-from finops_agent.app_utils.zombie_tools import list_zombie_resources
 from finops_agent.config import settings
 
 logger = logging.getLogger(__name__)
@@ -63,19 +69,6 @@ def execute_dashboard_query(client: bigquery.Client, sql: str) -> list:
     return result
 
 
-def classify_project(project_id: str | None) -> str:
-    """Classifies a GCP project ID into dev, staging, or prod."""
-    if not project_id:
-        return "prod"
-    p_lower = project_id.lower()
-    if any(k in p_lower for k in ["-dev", "dev-", "scratch", "sandbox", "npd", "demo"]):
-        return "dev"
-    elif any(k in p_lower for k in ["-staging", "staging-", "stg"]):
-        return "staging"
-    else:
-        return "prod"
-
-
 def count_statistical_anomalies(daily_totals: Sequence[float]) -> int:
     """Counts daily totals exceeding the statistical baseline (mean + 1.2 * std_dev)."""
     if len(daily_totals) < 5:
@@ -92,37 +85,31 @@ def count_statistical_anomalies(daily_totals: Sequence[float]) -> int:
     return sum(1 for total in daily_totals if total > threshold)
 
 
-def estimate_zombie_cost(zombie: dict, category: str) -> float:
-    """Estimates the monthly cost of a zombie resource based on CAI details."""
-    if category == "UNATTACHED_DISKS":
-        # Estimate based on size if available
-        attrs = zombie.get("additionalAttributes") or {}
-        size_str = attrs.get("size", "")
-        # Try to parse number of GB
-        match = re.search(r"(\d+)\s*(?:GB|GiB)", size_str, re.IGNORECASE)
-        if match:
-            gb = float(match.group(1))
-            return round(gb * 0.10, 2)  # Standard balanced PD is ~$0.10/GB/month
-        return 40.00  # Default estimate for persistent disk if size is unknown
-    elif category == "IDLE_IPS":
-        return 15.00  # Idle static IP address is ~$15.00/month
-    return 10.00
-
-
 def get_actual_dashboard_metrics(
     allowed_projects: set[str] | None = None,
     client_day: int | None = None,
     client_month_days: int | None = None,
     days: int = 30,
+    cost_basis: str = "gross",
 ) -> dict:
     """
-    Queries BigQuery billing tables and Cloud Asset Inventory to assemble the actual
-    real-time dashboard metrics payload.
+    Queries BigQuery billing tables to assemble the real-time dashboard metrics payload.
+
+    Excludes non-usage tax/adjustment rows from trend and anomaly calculations, supports
+    'gross' vs 'net' (after credits) cost basis, and leaves CAI zombie sweeps on-demand via
+    InfrastructureAuditor so initial dashboard loads stay fast.
     """
+    basis = normalise_cost_basis(cost_basis)
+    cost_expr = get_cost_sql_expr(basis)
+
     # 1. Setup default fallback response in case of any failures
     fallback_response = {
         "currency": "GBP",
+        "costBasis": basis,
         "mtdSpend": 0.0,
+        "mtdGrossSpend": 0.0,
+        "mtdNetSpend": 0.0,
+        "creditsTotal": 0.0,
         "mtdChange": 0.0,
         "forecast": 0.0,
         "forecastLabel": "Projected end-of-month",
@@ -163,9 +150,12 @@ def get_actual_dashboard_metrics(
     SELECT
       FORMAT_TIMESTAMP('%Y-%m', usage_start_time) as billing_month,
       SUM(cost) as monthly_cost,
+      SUM({NET_COST_SQL_EXPR}) as monthly_net_cost,
       ANY_VALUE(currency) as currency
     FROM `{standard_table_id}`
-    WHERE usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 2 MONTH))
+    WHERE export_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 2 MONTH))
+    AND usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 2 MONTH))
+    AND {NON_USAGE_COST_TYPE_FILTER}
     {project_filter}
     GROUP BY 1
     ORDER BY billing_month DESC
@@ -175,9 +165,11 @@ def get_actual_dashboard_metrics(
     SELECT
       DATE(usage_start_time) as usage_date,
       service.description as service_description,
-      SUM(cost) as daily_cost
+      SUM({cost_expr}) as daily_cost
     FROM `{standard_table_id}`
-    WHERE usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+    WHERE export_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+    AND usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+    AND {NON_USAGE_COST_TYPE_FILTER}
     {project_filter}
     GROUP BY 1, 2
     HAVING daily_cost > 0.01
@@ -189,9 +181,11 @@ def get_actual_dashboard_metrics(
       project.id as project_id,
       service.description as service_description,
       FORMAT_TIMESTAMP('%Y-%m', usage_start_time) as billing_month,
-      SUM(cost) as monthly_cost
+      SUM({cost_expr}) as monthly_cost
     FROM `{standard_table_id}`
-    WHERE usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH))
+    WHERE export_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH))
+    AND usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH))
+    AND {NON_USAGE_COST_TYPE_FILTER}
     {project_filter}
     GROUP BY 1, 2, 3
     HAVING monthly_cost > 0.01
@@ -201,14 +195,16 @@ def get_actual_dashboard_metrics(
     telemetry_day_query = f"""
     SELECT EXTRACT(DAY FROM MAX(usage_start_time)) as max_day
     FROM `{standard_table_id}`
-    WHERE usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
+    WHERE export_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
+    AND usage_start_time >= TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))
+    AND {NON_USAGE_COST_TYPE_FILTER}
     {project_filter}
     """
 
-    # Dispatch tasks concurrently via ThreadPoolExecutor
+    # Dispatch tasks concurrently via ThreadPoolExecutor (no CAI zombie sweep on hot dashboard path)
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         future_month = executor.submit(execute_dashboard_query, client, month_query)
         future_daily = executor.submit(execute_dashboard_query, client, daily_query)
         future_explorer = executor.submit(execute_dashboard_query, client, explorer_query)
@@ -217,11 +213,11 @@ def get_actual_dashboard_metrics(
             if client_day is None
             else None
         )
-        future_disks = executor.submit(list_zombie_resources, "UNATTACHED_DISKS")
-        future_ips = executor.submit(list_zombie_resources, "IDLE_IPS")
 
         # 2. Process Month-to-Date Spend, Currency, and MoM Change
         mtd_spend = 0.0
+        mtd_gross_spend = 0.0
+        mtd_net_spend = 0.0
         mtd_change = 0.0
         forecast = 0.0
 
@@ -234,16 +230,23 @@ def get_actual_dashboard_metrics(
                     currency = cur
                     break
 
-            costs = {
-                row.billing_month: float(row.monthly_cost or 0.0)
-                for row in month_results
-                if row.billing_month
-            }
+            gross_costs: dict[str, float] = {}
+            net_costs: dict[str, float] = {}
+            for row in month_results:
+                if not row.billing_month:
+                    continue
+                gross_val = numeric_or_default(getattr(row, "monthly_cost", 0.0), 0.0)
+                net_val = numeric_or_default(getattr(row, "monthly_net_cost", None), gross_val)
+                gross_costs[row.billing_month] = gross_val
+                net_costs[row.billing_month] = net_val
 
-            mtd_spend = costs.get(current_year_month, 0.0)
+            mtd_gross_spend = gross_costs.get(current_year_month, 0.0)
+            mtd_net_spend = net_costs.get(current_year_month, 0.0)
+            active_costs = net_costs if basis == "net" else gross_costs
+            mtd_spend = active_costs.get(current_year_month, 0.0)
             prev_month = now.replace(day=1) - timedelta(days=1)
             prev_year_month = prev_month.strftime("%Y-%m")
-            prev_mtd_spend = costs.get(prev_year_month, 0.0)
+            prev_mtd_spend = active_costs.get(prev_year_month, 0.0)
 
             if prev_mtd_spend > 0:
                 mtd_change = round(((mtd_spend - prev_mtd_spend) / prev_mtd_spend) * 100, 1)
@@ -337,60 +340,9 @@ def get_actual_dashboard_metrics(
         except Exception as e:
             logger.error(f"Error querying daily costs or detecting anomalies: {e}")
 
-        # 4. Process Zombie Resources
-        zombies = []
+        # 4. Zombie scans are kept on-demand via InfrastructureAuditor (not run on dashboard load)
+        zombies: list[dict[str, Any]] = []
         zombie_waste = 0.0
-
-        try:
-            unattached_disks = future_disks.result()
-            for item in unattached_disks:
-                proj = item.get("project", "").split("/")[-1] if item.get("project") else "unknown"
-                if allowed_projects is not None and proj not in allowed_projects:
-                    continue
-
-                cost = estimate_zombie_cost(item, "UNATTACHED_DISKS")
-                zombie_waste += cost
-                name = item.get("displayName") or item.get("name", "").split("/")[-1]
-
-                zombies.append(
-                    {
-                        "id": item.get("name", ""),
-                        "name": name,
-                        "type": "Persistent Disk",
-                        "project": proj,
-                        "size": (item.get("additionalAttributes") or {}).get(
-                            "size", "Unknown Size"
-                        ),
-                        "cost": cost,
-                        "status": "UNATTACHED",
-                    }
-                )
-
-            idle_ips = future_ips.result()
-            for item in idle_ips:
-                proj = item.get("project", "").split("/")[-1] if item.get("project") else "unknown"
-                if allowed_projects is not None and proj not in allowed_projects:
-                    continue
-
-                cost = estimate_zombie_cost(item, "IDLE_IPS")
-                zombie_waste += cost
-                name = item.get("displayName") or item.get("name", "").split("/")[-1]
-
-                zombies.append(
-                    {
-                        "id": item.get("name", ""),
-                        "name": name,
-                        "type": "Static External IP",
-                        "project": proj,
-                        "size": "N/A",
-                        "cost": cost,
-                        "status": "UNASSIGNED",
-                    }
-                )
-
-            zombie_waste = round(zombie_waste, 2)
-        except Exception as e:
-            logger.error(f"Error listing CAI zombie resources: {e}")
 
         # 5. Process Cost Explorer Breakdown
         explorer = []
@@ -439,7 +391,11 @@ def get_actual_dashboard_metrics(
     # Construct complete payload
     payload = {
         "currency": currency,
+        "costBasis": basis,
         "mtdSpend": mtd_spend,
+        "mtdGrossSpend": round(mtd_gross_spend, 2),
+        "mtdNetSpend": round(mtd_net_spend, 2),
+        "creditsTotal": round(mtd_net_spend - mtd_gross_spend, 2),
         "mtdChange": mtd_change,
         "forecast": forecast,
         "forecastLabel": "Projected end-of-month",

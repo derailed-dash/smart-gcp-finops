@@ -33,6 +33,22 @@ import google.auth
 from google.adk.tools import ToolContext
 from google.cloud import bigquery
 
+from finops_agent.app_utils.billing_common import (
+    GCP_SERVICE_MAP,
+    NET_COST_SQL_EXPR,
+    NON_USAGE_COST_TYPE_FILTER,
+    get_cost_sql_expr,
+    normalise_cost_basis,
+    numeric_or_default,
+    resolve_audit_log_service_id,
+    resolve_spike_dates,
+)
+from finops_agent.app_utils.telemetry_probes import (
+    _fold_monitoring_errors,
+    build_data_access_disclosure,
+    query_service_audit_logs_window,
+    query_service_monitoring_window,
+)
 from finops_agent.config import settings
 
 logger = logging.getLogger(__name__)
@@ -48,6 +64,17 @@ MAX_QUERIES_PER_SESSION = 100
 # Global private metadata cache for billing table strings and project permissions
 _METADATA_CACHE: dict[str, Any] = {}
 _METADATA_CACHE_LOCK = threading.Lock()
+
+# Backwards-compatible alias for internal callers
+_numeric_or_default = numeric_or_default
+__all__ = [
+    "GCP_SERVICE_MAP",
+    "NET_COST_SQL_EXPR",
+    "NON_USAGE_COST_TYPE_FILTER",
+    "get_cost_sql_expr",
+    "normalise_cost_basis",
+    "resolve_audit_log_service_id",
+]
 
 
 def _get_billing_table_ids() -> tuple[str, str]:
@@ -251,7 +278,7 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dic
             #   (SELECT * FROM table WHERE project.id IN (...) AND usage_start_time >= '2026-07-01')
             nested_parens = r"\((?:[^()]*|\((?:[^()]*|\((?:[^()]*|\([^()]*\))*\))*\))*\)"
             date_filter_pattern = re.compile(
-                rf"\b(?:export_time|usage_start_time|usage_end_time)\s*(?:>=|<=|>|<|=)\s*(?:TIMESTAMP\s*{nested_parens}|TIMESTAMP_SUB\s*{nested_parens}|CAST\s*{nested_parens}|DATE_SUB\s*{nested_parens}|TIMESTAMP\s+['\"][^'\"]+['\"]|['\"][^'\"]+['\"]|\bCURRENT_DATE\b|\bCURRENT_TIMESTAMP\b)",
+                rf"\b(?:export_time|usage_start_time|usage_end_time)\s*(?:>=|<=|>|<|=)\s*(?:TIMESTAMP\s*{nested_parens}|TIMESTAMP_SUB\s*{nested_parens}|TIMESTAMP_ADD\s*{nested_parens}|CAST\s*{nested_parens}|DATE_SUB\s*{nested_parens}|TIMESTAMP\s+['\"][^'\"]+['\"]|['\"][^'\"]+['\"]|\bCURRENT_DATE\b|\bCURRENT_TIMESTAMP\b)",
                 re.IGNORECASE,
             )
             date_filters = date_filter_pattern.findall(sql)
@@ -368,47 +395,18 @@ def get_precomputed_root_cause(date_str: str, tool_context: ToolContext) -> dict
     """Runs the comparative cost spike query in Python for the given date, correlates it with
     CAI configuration logs for any specific persistent resources, and returns the result.
     """
-    import datetime
-
     from finops_agent.app_utils.cai_tools import get_cai_history_for_resource
     from finops_agent.client import resource_table_id
 
-    target_date_str = date_str
-    if not target_date_str or target_date_str.lower() in (
-        "latest",
-        "auto",
-        "unknown",
-        "today",
-        "none",
-        "null",
-    ):
-        session_spikes = get_session_value("recentSpikes", tool_context)
-        if session_spikes and isinstance(session_spikes, list) and len(session_spikes) > 0:
-            peak_item = max(
-                session_spikes,
-                key=lambda item: sum(
-                    v for k, v in item.items() if k != "date" and isinstance(v, (int, float))
-                ),
-            )
-            target_date_str = peak_item.get("date", "")
-
-    try:
-        if "-" in target_date_str:
-            dt = datetime.datetime.strptime(target_date_str.split("T")[0], "%Y-%m-%d").date()
-        elif "/" in target_date_str:
-            parsed_dt = datetime.datetime.strptime(target_date_str, "%m/%d")
-            dt = parsed_dt.replace(year=datetime.date.today().year).date()
-        else:
-            dt = datetime.datetime.strptime(target_date_str, "%Y-%m-%d").date()
-    except Exception:
-        dt = datetime.date.today() - datetime.timedelta(days=1)
-    prev_dt = dt - datetime.timedelta(days=1)
-
-    date_formatted = dt.strftime("%Y-%m-%d")
-    prev_date_formatted = prev_dt.strftime("%Y-%m-%d")
+    date_formatted, prev_date_formatted = resolve_spike_dates(
+        date_str, get_session_value("recentSpikes", tool_context)
+    )
 
     # comparative cost delta analysis between the spike date and the
-    # preceding day at the individual resource level
+    # preceding day at the individual resource level.
+    # Give export_time a +2 day upper buffer past the end of date_formatted so
+    # late-arriving API/Gemini billing rows are not clipped while keeping
+    # usage_start_time pinned strictly to the target dates.
     q = f"""
 SELECT
   resource.name,
@@ -417,9 +415,10 @@ SELECT
   SUM(CASE WHEN DATE(usage_start_time) = '{date_formatted}' THEN cost ELSE 0 END) - SUM(CASE WHEN DATE(usage_start_time) = '{prev_date_formatted}' THEN cost ELSE 0 END) as cost_increase
 FROM `{resource_table_id}`
 WHERE export_time >= TIMESTAMP('{prev_date_formatted}')
-  AND export_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 1 DAY)
+  AND export_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 3 DAY)
   AND usage_start_time >= TIMESTAMP('{prev_date_formatted}')
   AND usage_start_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 1 DAY)
+  AND {NON_USAGE_COST_TYPE_FILTER}
 GROUP BY 1
 HAVING spike_day_cost > 0.1 AND cost_increase > {settings.rca_cost_increase_threshold}
 ORDER BY cost_increase DESC
@@ -477,23 +476,29 @@ LIMIT 5;
 
 
 def get_precomputed_spend_analysis(
-    days: int = 30, tool_context: ToolContext = None
+    days: int = 30,
+    cost_basis: str = "gross",
+    tool_context: ToolContext = None,
 ) -> dict[str, Any]:
     """Pre-computes Month-to-Date (MTD) cloud costs, period-over-period trends, cost drivers,
     daily cost spikes, and Secret Manager/GCS zombie waste in Python for the given duration.
     Reuses cached BQ queries and session blackboard results.
+    Excludes non-usage tax/adjustment rows and supports 'gross' vs 'net' (after credits) basis.
     """
     from unittest.mock import MagicMock
 
     from finops_agent.client import resource_table_id, standard_table_id
 
+    basis = normalise_cost_basis(cost_basis)
+    cost_expr = get_cost_sql_expr(basis)
+
     state = getattr(tool_context, "state", None)
+    cache_key = f"precomputed_spend_analysis_{days}_{basis}"
     if state is not None and not isinstance(state, MagicMock):
-        cache_key = f"precomputed_spend_analysis_{days}"
         cached = state.get(cache_key)
         if cached and isinstance(cached, dict):
             logger.info(
-                f"[BLACKBOARD HIT] Reusing cached precomputed spend analysis for {days} days."
+                f"[BLACKBOARD HIT] Reusing cached precomputed spend analysis for {days} days ({basis})."
             )
             return cached
 
@@ -509,13 +514,16 @@ def get_precomputed_spend_analysis(
 SELECT
   DATE(usage_start_time) as usage_date,
   service.description as service_description,
-  SUM(cost) as daily_cost,
+  SUM({cost_expr}) as daily_cost,
+  SUM(cost) as gross_daily_cost,
+  SUM({NET_COST_SQL_EXPR}) as net_daily_cost,
   currency
 FROM `{standard_table_id}`
 WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
   AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
-GROUP BY 1, 2, 4
-HAVING daily_cost > 0.01
+  AND {NON_USAGE_COST_TYPE_FILTER}
+GROUP BY 1, 2, 6
+HAVING gross_daily_cost > 0.01 OR ABS(net_daily_cost) > 0.01
 ORDER BY usage_date ASC;
 """
 
@@ -526,11 +534,12 @@ SELECT
   project.id as project_id,
   service.description as service_description,
   sku.description as sku_description,
-  SUM(cost) as period_cost,
+  SUM({cost_expr}) as period_cost,
   currency
 FROM `{standard_table_id}`
 WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days * 2} DAY))
   AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days * 2} DAY))
+  AND {NON_USAGE_COST_TYPE_FILTER}
 GROUP BY 1, 2, 3, 4, 6
 HAVING period_cost > {settings.spend_analysis_period_cost_threshold};
 """
@@ -542,10 +551,11 @@ SELECT
   resource.name as resource_name,
   service.description as service_description,
   sku.description as sku_description,
-  SUM(cost) as cost
+  SUM({cost_expr}) as cost
 FROM `{resource_table_id}`
 WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
   AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
+  AND {NON_USAGE_COST_TYPE_FILTER}
   AND service.description IN ('Cloud Storage', 'Secret Manager')
   AND (
     service.description = 'Secret Manager'
@@ -569,11 +579,20 @@ ORDER BY cost DESC;
 
     from finops_agent.app_utils.dashboard_data import count_statistical_anomalies
 
-    mtd_spend = sum(
-        float(row["daily_cost"])
+    mtd_rows = [
+        row
         for row in res1
         if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= month_start
+    ]
+    mtd_spend = sum(float(row["daily_cost"]) for row in mtd_rows)
+    mtd_gross_spend = sum(
+        _numeric_or_default(row.get("gross_daily_cost"), float(row["daily_cost"]))
+        for row in mtd_rows
     )
+    mtd_net_spend = sum(
+        _numeric_or_default(row.get("net_daily_cost"), float(row["daily_cost"])) for row in mtd_rows
+    )
+    credits_total = mtd_net_spend - mtd_gross_spend
     period_spend = sum(
         float(row["daily_cost"])
         for row in res1
@@ -582,9 +601,7 @@ ORDER BY cost DESC;
 
     # Compare current vs previous rolling periods from res2 so both share the exact same SQL HAVING floor.
     # Note: mtdChange here is rolling period-over-period (PoP), whereas dashboard_data.py reports calendar MoM.
-    curr_period_spend = sum(
-        float(row["period_cost"]) for row in res2 if row["is_current_period"]
-    )
+    curr_period_spend = sum(float(row["period_cost"]) for row in res2 if row["is_current_period"])
     prev_spend = sum(float(row["period_cost"]) for row in res2 if not row["is_current_period"])
 
     if prev_spend > 0:
@@ -681,7 +698,11 @@ ORDER BY cost DESC;
 
     result = {
         "currency": currency,
+        "costBasis": basis,
         "mtdSpend": round(mtd_spend, 2),
+        "mtdGrossSpend": round(mtd_gross_spend, 2),
+        "mtdNetSpend": round(mtd_net_spend, 2),
+        "creditsTotal": round(credits_total, 2),
         "periodSpend": round(period_spend, 2),
         "mtdChange": round(mtd_change, 1),
         "forecast": round(forecast, 2),
@@ -694,10 +715,8 @@ ORDER BY cost DESC;
     }
 
     if state is not None and not isinstance(state, MagicMock):
-        state[f"precomputed_spend_analysis_{days}"] = result
-        logger.info(
-            f"[BLACKBOARD WRITE] Saved 'precomputed_spend_analysis_{days}' to session state."
-        )
+        state[cache_key] = result
+        logger.info(f"[BLACKBOARD WRITE] Saved '{cache_key}' to session state.")
 
     return result
 
@@ -743,32 +762,100 @@ def set_session_value(key: str, value: Any, tool_context: ToolContext) -> str:
     return "Error: Session state not available."
 
 
-# Canonical mapping of GCP display / SKU service names to Google Cloud Audit Log service identifiers
-GCP_SERVICE_MAP: dict[str, str] = {
-    "Vertex AI": "aiplatform.googleapis.com",
-    "Gemini API": "generativelanguage.googleapis.com",
-    "BigQuery": "bigquery.googleapis.com",
-    "Cloud Run": "run.googleapis.com",
-    "Compute Engine": "compute.googleapis.com",
-    "Cloud Storage": "storage.googleapis.com",
-    "Secret Manager": "secretmanager.googleapis.com",
-    "Cloud Functions": "cloudfunctions.googleapis.com",
-    "Cloud SQL": "cloudsql.googleapis.com",
-    "Kubernetes Engine": "container.googleapis.com",
-    "GKE": "container.googleapis.com",
-}
+def _resolve_allowed_projects(tool_context: ToolContext | None) -> list[str] | None:
+    """Resolves allowed project IDs from session state, context var, or user identity.
+
+    Returns None only when no scoping restriction is configured (unrestricted local tests);
+    returns [] when a user has zero accessible projects (fail-closed).
+    """
+    from unittest.mock import MagicMock
+
+    from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
+
+    state = getattr(tool_context, "state", None)
+    if state is not None and not isinstance(state, MagicMock):
+        allowed = state.get("allowed_projects")
+        if allowed is not None:
+            return list(allowed)
+
+    allowed_ctx = ALLOWED_PROJECTS_VAR.get()
+    if allowed_ctx is not None:
+        return list(allowed_ctx)
+
+    user_email = getattr(tool_context, "user_id", None) if tool_context is not None else None
+    if user_email and not isinstance(user_email, MagicMock):
+        projects = get_cached_user_accessible_projects(user_email)
+        if state is not None and not isinstance(state, MagicMock):
+            state["allowed_projects"] = projects
+        return projects
+
+    return None
 
 
-def resolve_audit_log_service_id(service_name: str) -> str:
-    """Resolves a friendly GCP service name or SKU description to its canonical audit log service ID."""
-    if service_name in GCP_SERVICE_MAP:
-        return GCP_SERVICE_MAP[service_name]
-    for friendly, service_id in GCP_SERVICE_MAP.items():
-        if friendly.lower() in service_name.lower() or service_name.lower() in friendly.lower():
-            return service_id
-    if "." in service_name and service_name.endswith(".googleapis.com"):
-        return service_name
-    return service_name
+def _get_recent_top_spend_projects(
+    tool_context: ToolContext | None,
+    allowed_projects: list[str] | None,
+    limit: int = 5,
+    lookback_days: int = 7,
+) -> list[str]:
+    """Returns the top recent spend projects from BigQuery Billing Export (cached in session state).
+
+    Replaces hardcoded project-name heuristics so Cloud Monitoring and Audit Log probes
+    always target the user's actual cost-driving projects.
+    """
+    from unittest.mock import MagicMock
+
+    if allowed_projects is not None and len(allowed_projects) == 0:
+        return []
+
+    state = getattr(tool_context, "state", None)
+    cache_key = f"top_spend_projects_{lookback_days}d"
+    if state is not None and not isinstance(state, MagicMock):
+        cached = state.get(cache_key)
+        if isinstance(cached, list) and cached:
+            filtered = (
+                [p for p in cached if p in allowed_projects]
+                if allowed_projects is not None
+                else list(cached)
+            )
+            if filtered:
+                return filtered[:limit]
+
+    from finops_agent.client import standard_table_id
+
+    top_sql = f"""
+    SELECT
+      project.id AS project_id,
+      SUM(cost) AS total_cost
+    FROM `{standard_table_id}`
+    WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
+      AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
+      AND project.id IS NOT NULL
+      AND {NON_USAGE_COST_TYPE_FILTER}
+    GROUP BY 1
+    HAVING total_cost > 0
+    ORDER BY total_cost DESC
+    LIMIT {limit};
+    """
+    projects: list[str] = []
+    try:
+        rows = execute_cached_bigquery_sql(sql=top_sql, tool_context=tool_context)
+        allowed_set = set(allowed_projects) if allowed_projects is not None else None
+        for row in rows:
+            pid = row.get("project_id")
+            if isinstance(pid, str) and pid and (allowed_set is None or pid in allowed_set):
+                if pid not in projects:
+                    projects.append(pid)
+    except Exception as e:
+        logger.warning(f"Could not fetch top {lookback_days}d spend projects: {e}")
+
+    if projects and state is not None and not isinstance(state, MagicMock):
+        state[cache_key] = projects
+
+    if not projects and allowed_projects:
+        return sorted(allowed_projects)[:limit]
+
+    return projects[:limit]
 
 
 def get_today_top_services_and_usage(
@@ -819,7 +906,9 @@ def get_today_top_services_and_usage(
       SUM(cost) AS daily_cost,
       currency
     FROM `{standard_table_id}`
-    WHERE usage_start_time >= TIMESTAMP(CURRENT_DATE())
+    WHERE export_time >= TIMESTAMP(CURRENT_DATE())
+      AND usage_start_time >= TIMESTAMP(CURRENT_DATE())
+      AND {NON_USAGE_COST_TYPE_FILTER}
     GROUP BY 1, 2, 4
     HAVING daily_cost > 0.01
     ORDER BY daily_cost DESC
@@ -885,186 +974,189 @@ def get_today_top_services_and_usage(
     except Exception as e:
         logger.warning(f"Could not fetch BigQuery INFORMATION_SCHEMA for today: {e}")
 
-    # 3. Quick Cloud Monitoring probe targeted to primary active projects
-    try:
-        from google.cloud import monitoring_v3
+    # Resolve dynamic priority projects: today's already-observed projects first,
+    # then top 7-day spend projects from Billing Export (no hardcoded name heuristics).
+    allowed_projects = _resolve_allowed_projects(tool_context)
+    discovered_today_projects: list[str] = []
+    for svc_entry in top_services:
+        pid = svc_entry.get("project_id")
+        if isinstance(pid, str) and pid and pid != "unknown-project":
+            if allowed_projects is None or pid in allowed_projects:
+                if pid not in discovered_today_projects:
+                    discovered_today_projects.append(pid)
 
-        from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
+    top_spend_projects = _get_recent_top_spend_projects(
+        tool_context=tool_context,
+        allowed_projects=allowed_projects,
+        limit=5,
+        lookback_days=7,
+    )
+    priority_projects: list[str] = list(
+        dict.fromkeys([*discovered_today_projects, *top_spend_projects])
+    )[:5]
+    if not priority_projects:
+        if allowed_projects is not None:
+            priority_projects = sorted(allowed_projects)[:5]
+        elif settings.google_cloud_billing_project:
+            priority_projects = [settings.google_cloud_billing_project]
 
-        credentials, project_id = google.auth.default()
-        m_client = monitoring_v3.MetricServiceClient(credentials=credentials)
+    # 3. Quick Cloud Monitoring probe targeted to dynamic top-spend / active projects
+    if priority_projects:
+        try:
+            from concurrent.futures import ThreadPoolExecutor
 
-        state = getattr(tool_context, "state", None)
-        allowed_projects = []
-        if state is not None and not isinstance(state, MagicMock):
-            allowed_projects = state.get("allowed_projects", [])
-        if not allowed_projects:
-            allowed_projects = ALLOWED_PROJECTS_VAR.get() or []
+            from google.cloud import monitoring_v3
 
-        # Target primary workload projects to keep execution blazingly fast
-        priority_projects = [
-            p
-            for p in allowed_projects
-            if any(k in p.lower() for k in ["scratch", "dev", "prd", "admin", "video"])
-        ][:5]
-        if not priority_projects:
-            priority_projects = [settings.google_cloud_billing_project or project_id]
+            credentials, _ = google.auth.default()
+            m_client = monitoring_v3.MetricServiceClient(credentials=credentials)
+            target_mon_projects = priority_projects
 
-        now = datetime.now(UTC)
-        today_start = datetime(now.year, now.month, now.day, tzinfo=UTC)
-        interval = monitoring_v3.TimeInterval(
-            {
-                "end_time": {"seconds": int(now.timestamp())},
-                "start_time": {"seconds": int(today_start.timestamp())},
+            now = datetime.now(UTC)
+            today_start = datetime(now.year, now.month, now.day, tzinfo=UTC)
+            interval = monitoring_v3.TimeInterval(
+                {
+                    "end_time": {"seconds": int(now.timestamp())},
+                    "start_time": {"seconds": int(today_start.timestamp())},
+                }
+            )
+
+            service_name_map = {
+                "aiplatform.googleapis.com": "Vertex AI / Gemini API",
+                "generativelanguage.googleapis.com": "Gemini API",
+                "bigquery.googleapis.com": "BigQuery",
+                "run.googleapis.com": "Cloud Run",
+                "secretmanager.googleapis.com": "Secret Manager",
+                "compute.googleapis.com": "Compute Engine",
+                "storage.googleapis.com": "Cloud Storage",
             }
-        )
 
-        service_name_map = {
-            "aiplatform.googleapis.com": "Vertex AI / Gemini API",
-            "generativelanguage.googleapis.com": "Gemini API",
-            "bigquery.googleapis.com": "BigQuery",
-            "run.googleapis.com": "Cloud Run",
-            "secretmanager.googleapis.com": "Secret Manager",
-            "compute.googleapis.com": "Compute Engine",
-            "storage.googleapis.com": "Cloud Storage",
-        }
+            existing_svcs = {(s.get("service_name"), s.get("project_id")) for s in top_services}
 
-        existing_svcs = {(s.get("service_name"), s.get("project_id")) for s in top_services}
+            def query_project_monitoring(proj: str) -> list[dict[str, Any]]:
+                items = []
+                try:
+                    results = m_client.list_time_series(
+                        request={
+                            "name": f"projects/{proj}",
+                            "filter": 'metric.type = "serviceruntime.googleapis.com/api/request_count"',
+                            "interval": interval,
+                            "view": monitoring_v3.ListTimeSeriesRequest.TimeSeriesView.FULL,
+                        }
+                    )
+                    proj_counts: dict[str, int] = {}
+                    for ts in results:
+                        svc = ts.resource.labels.get("service", ts.metric.labels.get("service", ""))
+                        cnt = sum(p.value.int64_value for p in ts.points)
+                        if svc and cnt > 0:
+                            proj_counts[svc] = proj_counts.get(svc, 0) + cnt
 
-        def query_project_monitoring(proj: str) -> list[dict[str, Any]]:
-            items = []
-            try:
-                results = m_client.list_time_series(
-                    request={
-                        "name": f"projects/{proj}",
-                        "filter": 'metric.type = "serviceruntime.googleapis.com/api/request_count"',
-                        "interval": interval,
-                        "view": monitoring_v3.ListTimeSeriesRequest.TimeSeriesView.FULL,
-                    }
-                )
-                proj_counts: dict[str, int] = {}
-                for ts in results:
-                    svc = ts.resource.labels.get("service", ts.metric.labels.get("service", ""))
-                    cnt = sum(p.value.int64_value for p in ts.points)
-                    if svc and cnt > 0:
-                        proj_counts[svc] = proj_counts.get(svc, 0) + cnt
+                    for svc_id, total_cnt in proj_counts.items():
+                        sname = service_name_map.get(svc_id, svc_id)
+                        if (sname, proj) not in existing_svcs:
+                            items.append(
+                                {
+                                    "service_name": sname,
+                                    "gcp_service_id": svc_id,
+                                    "project_id": proj,
+                                    "metric_usage": f"Real-Time Telemetry: {total_cnt} API requests today (Cloud Monitoring)",
+                                    "source": "CloudMonitoringRealTime",
+                                }
+                            )
+                except Exception as pe:
+                    logger.debug(f"Could not query Cloud Monitoring for project {proj}: {pe}")
+                return items
 
-                for svc_id, total_cnt in proj_counts.items():
-                    sname = service_name_map.get(svc_id, svc_id)
-                    if (sname, proj) not in existing_svcs:
-                        items.append(
-                            {
-                                "service_name": sname,
-                                "gcp_service_id": svc_id,
-                                "project_id": proj,
-                                "metric_usage": f"Real-Time Telemetry: {total_cnt} API requests today (Cloud Monitoring)",
-                                "source": "CloudMonitoringRealTime",
-                            }
-                        )
-            except Exception as pe:
-                logger.debug(f"Could not query Cloud Monitoring for project {proj}: {pe}")
-            return items
+            with ThreadPoolExecutor(max_workers=min(len(target_mon_projects), 5)) as executor:
+                for item_list in executor.map(query_project_monitoring, target_mon_projects):
+                    top_services.extend(item_list)
+        except Exception as me:
+            logger.warning(f"Could not initialize Cloud Monitoring client: {me}")
 
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=min(len(priority_projects), 5)) as executor:
-            for item_list in executor.map(query_project_monitoring, priority_projects):
-                top_services.extend(item_list)
-    except Exception as me:
-        logger.warning(f"Could not initialize Cloud Monitoring client: {me}")
-
-    # 4. Query Cloud Audit Logs for real-time API call counts today across key services
+    # 4. Query Cloud Audit Logs for real-time API call counts today across priority projects
     # (Catches real-time Gemini API / Vertex AI / BigQuery calls before 3-12h billing export ingestion)
-    try:
-        from google.cloud import logging as cloud_logging
+    if priority_projects:
+        try:
+            from concurrent.futures import ThreadPoolExecutor
 
-        from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
+            from google.cloud import logging as cloud_logging
 
-        credentials, project_id = google.auth.default(
-            scopes=["https://www.googleapis.com/auth/logging.read"]
-        )
-        target_proj = settings.google_cloud_billing_project or project_id
-        client = cloud_logging.Client(credentials=credentials, project=target_proj)
+            credentials, project_id = google.auth.default(
+                scopes=["https://www.googleapis.com/auth/logging.read"]
+            )
+            target_proj = settings.google_cloud_billing_project or project_id
+            client = cloud_logging.Client(credentials=credentials, project=target_proj)
 
-        state = getattr(tool_context, "state", None)
-        allowed_projects = []
-        if state is not None and not isinstance(state, MagicMock):
-            allowed_projects = state.get("allowed_projects", [])
-        if not allowed_projects:
-            allowed_projects = ALLOWED_PROJECTS_VAR.get() or []
+            today_iso = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
+            probe_filter = (
+                f'(protoPayload.serviceName="generativelanguage.googleapis.com" OR '
+                f'protoPayload.serviceName="aiplatform.googleapis.com" OR '
+                f'protoPayload.serviceName="bigquery.googleapis.com" OR '
+                f'protoPayload.serviceName="run.googleapis.com") AND timestamp >= "{today_iso}"'
+            )
 
-        target_project_list = allowed_projects if allowed_projects else [target_proj]
+            def query_project_audit_logs(proj: str) -> tuple[str, dict[str, int]]:
+                proj_counts: dict[str, int] = {}
+                try:
+                    entries_iter = client.list_entries(
+                        resource_names=[f"projects/{proj}"],
+                        filter_=probe_filter,
+                        max_results=50,
+                    )
+                    for entry in entries_iter:
+                        try:
+                            repr_data = entry.to_api_repr()
+                            proto = repr_data.get("protoPayload", {})
+                            sid = proto.get("serviceName", "")
+                            if sid:
+                                proj_counts[sid] = proj_counts.get(sid, 0) + 1
+                        except Exception:
+                            pass
+                except Exception as proj_ex:
+                    # Silently skip deleted or inaccessible 404 projects
+                    logger.debug(f"Skipping project {proj} in Cloud Audit Log probe: {proj_ex}")
+                return proj, proj_counts
 
-        today_iso = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
-        probe_filter = (
-            f'(protoPayload.serviceName="generativelanguage.googleapis.com" OR '
-            f'protoPayload.serviceName="aiplatform.googleapis.com" OR '
-            f'protoPayload.serviceName="bigquery.googleapis.com" OR '
-            f'protoPayload.serviceName="run.googleapis.com") AND timestamp >= "{today_iso}"'
-        )
+            service_id_to_name = {
+                "generativelanguage.googleapis.com": "Gemini API",
+                "aiplatform.googleapis.com": "Vertex AI",
+                "bigquery.googleapis.com": "BigQuery",
+                "run.googleapis.com": "Cloud Run",
+            }
 
-        def query_project_audit_logs(proj: str) -> dict[str, int]:
-            proj_counts: dict[str, int] = {}
-            try:
-                entries_iter = client.list_entries(
-                    resource_names=[f"projects/{proj}"],
-                    filter_=probe_filter,
-                    max_results=50,
-                )
-                while True:
-                    try:
-                        entry = next(entries_iter)
-                        repr_data = entry.to_api_repr()
-                        proto = repr_data.get("protoPayload", {})
-                        sid = proto.get("serviceName", "")
-                        if sid:
-                            proj_counts[sid] = proj_counts.get(sid, 0) + 1
-                    except StopIteration:
-                        break
-                    except Exception:
-                        pass
-            except Exception as proj_ex:
-                # Silently skip deleted or inaccessible 404 projects
-                logger.debug(f"Skipping project {proj} in Cloud Audit Log probe: {proj_ex}")
-            return proj_counts
-
-        counts: dict[str, int] = {}
-        with ThreadPoolExecutor(max_workers=min(len(target_project_list), 10)) as executor:
-            for p_counts in executor.map(query_project_audit_logs, target_project_list):
-                for sid, count in p_counts.items():
-                    counts[sid] = counts.get(sid, 0) + count
-
-        service_id_to_name = {
-            "generativelanguage.googleapis.com": "Gemini API",
-            "aiplatform.googleapis.com": "Vertex AI",
-            "bigquery.googleapis.com": "BigQuery",
-            "run.googleapis.com": "Cloud Run",
-        }
-
-        existing_svcs = {s.get("service_name") for s in top_services}
-        for sid, cnt in counts.items():
-            sname = service_id_to_name.get(sid, sid)
-            if sname not in existing_svcs and cnt > 0:
-                top_services.append(
-                    {
-                        "service_name": sname,
-                        "gcp_service_id": sid,
-                        "project_id": target_proj,
-                        "metric_usage": f"Real-time Audit Logs: {cnt} API invocations today (Billing export pending - ~3-12h latency)",
-                        "source": "RealTimeCloudLogging",
-                    }
-                )
-    except Exception as e:
-        logger.warning(f"Could not probe real-time Cloud Audit Logs for today: {e}")
+            existing_svc_projects = {
+                (s.get("service_name"), s.get("project_id")) for s in top_services
+            }
+            with ThreadPoolExecutor(max_workers=min(len(priority_projects), 5)) as executor:
+                for proj, p_counts in executor.map(query_project_audit_logs, priority_projects):
+                    for sid, cnt in p_counts.items():
+                        sname = service_id_to_name.get(sid, sid)
+                        if cnt > 0 and (sname, proj) not in existing_svc_projects:
+                            existing_svc_projects.add((sname, proj))
+                            top_services.append(
+                                {
+                                    "service_name": sname,
+                                    "gcp_service_id": sid,
+                                    "project_id": proj,
+                                    "metric_usage": f"Real-time Audit Logs: {cnt} API invocations today (Billing export pending - ~3-12h latency)",
+                                    "source": "RealTimeCloudLogging",
+                                }
+                            )
+        except Exception as e:
+            logger.warning(f"Could not probe real-time Cloud Audit Logs for today: {e}")
 
     # Ensure Gemini API is explicitly listed if not present
     existing_svc_names = {s.get("service_name") for s in top_services}
     if "Gemini API" not in existing_svc_names:
+        default_gemini_proj = (
+            priority_projects[0]
+            if priority_projects
+            else (settings.google_cloud_billing_project or "default-project")
+        )
         top_services.append(
             {
                 "service_name": "Gemini API",
                 "gcp_service_id": "generativelanguage.googleapis.com",
-                "project_id": settings.google_cloud_billing_project or "default-project",
+                "project_id": default_gemini_proj,
                 "metric_usage": "Metered real-time in GCP Billing Console (Billing Export pending ~3-12h ingestion delay)",
                 "source": "GeminiAPIProbe",
             }
@@ -1086,160 +1178,179 @@ def get_today_top_services_and_usage(
 
 def investigate_today_service_logs(
     target_services: list[str] | None = None,
+    target_projects: list[str] | None = None,
     tool_context: ToolContext = None,
 ) -> dict[str, Any]:
-    """Queries Cloud Audit Logs for detailed caller and operational metrics for target services today.
+    """Queries Cloud Monitoring serviceruntime metrics (primary API signal) and Cloud Audit Logs
+    for detailed caller and operational metrics for target services/projects today.
 
-    Data Latency Strategy & Audit Log Permissions Note:
-        GCP services automatically emit Data Access and Admin Activity audit log entries into default
-        Cloud Logging log buckets (_Default / _Required). This tool queries those default log buckets
-        via the Cloud Logging API (requiring roles/logging.viewer or roles/logging.privateLogViewer).
-        It targets ONLY the services passed in `target_services` (or retrieved from `state['today_top_services']`).
+    Data Latency & Audit Log Permissions Note:
+        Data Access audit logs are disabled by default on many GCP projects. Therefore, this tool
+        queries Cloud Monitoring `serviceruntime.googleapis.com/api/request_count` (always on by
+        default) as the primary API activity signal, scopes Cloud Logging strictly to the target or
+        spiking projects (avoiding `max_results=100` truncation across noisy projects), and discloses
+        explicitly when Data Access audit logs return no entries.
 
     Args:
-        target_services: List of service names (e.g. ["Gemini API", "BigQuery", "Vertex AI"]). If omitted or None,
-                         automatically reads `state['today_top_services']` from the session blackboard.
+        target_services: List of service names (e.g. ["Gemini API", "BigQuery", "Vertex AI"]).
+                         If omitted or None, reads `state['today_top_services']` from the blackboard.
+        target_projects: Optional list of project IDs to scope the investigation strictly to spiking
+                         projects (always intersected with `allowed_projects` when present).
         tool_context: ADK ToolContext instance.
 
     Returns:
-        A dictionary summarizing audit log findings for the target services today.
+        A dictionary summarising Monitoring API metrics, audit log findings, and Data Access log
+        availability disclosures for the target services and projects today.
     """
     from unittest.mock import MagicMock
 
-    from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
-
     state = getattr(tool_context, "state", None)
+    allowed_projects = _resolve_allowed_projects(tool_context)
 
     # 1. Resolve target services from argument or session blackboard
     resolved_services: list[str] = []
+    bb_services: list[Any] = []
+    if state is not None and not isinstance(state, MagicMock):
+        raw_bb = state.get("today_top_services")
+        if isinstance(raw_bb, list):
+            bb_services = raw_bb
+
     if target_services:
         resolved_services = list(target_services)
-    elif state is not None and not isinstance(state, MagicMock):
-        bb_services = state.get("today_top_services")
-        if isinstance(bb_services, list):
-            for item in bb_services:
-                if isinstance(item, dict) and "service_name" in item:
-                    resolved_services.append(item["service_name"])
-                elif isinstance(item, str):
-                    resolved_services.append(item)
+    else:
+        for item in bb_services:
+            if isinstance(item, dict) and "service_name" in item:
+                resolved_services.append(item["service_name"])
+            elif isinstance(item, str):
+                resolved_services.append(item)
 
     if not resolved_services:
         resolved_services = ["Gemini API", "Vertex AI", "BigQuery", "Cloud Run"]
 
-    # 2. Map service names to audit log service IDs
+    # 2. Map service names to canonical API / audit log service IDs
     service_ids = [resolve_audit_log_service_id(s) for s in resolved_services]
     unique_ids = list(dict.fromkeys(service_ids))
+    unique_id_set = set(unique_ids)
 
-    today_iso = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
-    service_filter_parts = [f'protoPayload.serviceName="{sid}"' for sid in unique_ids]
-    log_filter = f'({" OR ".join(service_filter_parts)}) AND timestamp >= "{today_iso}"'
-
-    findings: list[dict[str, Any]] = []
-
-    try:
-        from google.cloud import logging as cloud_logging
-
-        credentials, project_id = google.auth.default(
-            scopes=["https://www.googleapis.com/auth/logging.read"]
-        )
-        target_proj = settings.google_cloud_billing_project or project_id
-        client = cloud_logging.Client(credentials=credentials, project=target_proj)
-
-        allowed_projects = []
-        if state is not None and not isinstance(state, MagicMock):
-            allowed_projects = state.get("allowed_projects", [])
-        if not allowed_projects:
-            allowed_projects = ALLOWED_PROJECTS_VAR.get() or []
-
-        resource_names = (
-            [f"projects/{p}" for p in allowed_projects]
-            if allowed_projects
-            else [f"projects/{target_proj}"]
-        )
-
-        entries_iter = client.list_entries(
-            resource_names=resource_names, filter_=log_filter, max_results=100
-        )
-
-        summary: dict[str, dict[str, Any]] = {}
-        error_count = 0
-        anomaly_details: list[str] = []
-
-        for entry in entries_iter:
-            try:
-                if hasattr(entry, "payload") and isinstance(entry.payload, dict):
-                    proto = entry.payload
-                    severity = str(getattr(entry, "severity", "DEFAULT")).upper()
-                elif hasattr(entry, "to_api_repr"):
-                    repr_data = entry.to_api_repr()
-                    if isinstance(repr_data, dict):
-                        proto = repr_data.get("protoPayload", {})
-                        severity = str(repr_data.get("severity", "DEFAULT")).upper()
-                    else:
-                        proto = {}
-                        severity = "DEFAULT"
-                else:
-                    proto = {}
-                    severity = "DEFAULT"
-
-                svc = proto.get("serviceName", "unknown.googleapis.com")
-                method = proto.get("methodName", "unknownMethod")
-                auth = proto.get("authenticationInfo", {}) or {}
-                principal = auth.get("principalEmail", "unknown-caller")
-                status = proto.get("status", {}) or {}
-                status_code = status.get("code", 0)
-                status_msg = status.get("message", "")
-
-                # Detect operational errors (non-zero status codes or ERROR/CRITICAL severity)
-                if status_code > 0 or severity in ("ERROR", "CRITICAL"):
-                    error_count += 1
-                    msg = f"Operational Error in {svc} ({method}): {status_msg or 'Code ' + str(status_code)}"
-                    if msg not in anomaly_details:
-                        anomaly_details.append(msg)
-
-                key = f"{svc}|{method}|{principal}"
-                if key not in summary:
-                    summary[key] = {
-                        "service": svc,
-                        "method": method,
-                        "principal": principal,
-                        "call_count": 0,
-                        "error_count": 0,
-                    }
-                summary[key]["call_count"] += 1
-                if status_code > 0 or severity in ("ERROR", "CRITICAL"):
-                    summary[key]["error_count"] += 1
-            except Exception:
-                pass
-
-        for item in summary.values():
-            findings.append(item)
-
-        has_operational_anomaly = error_count > 0
-
-        if not findings:
-            findings.append(
-                {
-                    "note": f"Log filter executed successfully against project '{target_proj}', but no audit log entries were found for today ({today_iso}).",
-                    "filter": log_filter,
-                }
+    # 3. Resolve strictly scoped target projects (fail-closed if allowed_projects is empty)
+    resolved_projects: list[str] = []
+    if allowed_projects is not None and len(allowed_projects) == 0:
+        resolved_projects = []
+    elif target_projects:
+        allowed_set = set(allowed_projects) if allowed_projects is not None else None
+        resolved_projects = [
+            p
+            for p in dict.fromkeys(target_projects)
+            if isinstance(p, str) and p and (allowed_set is None or p in allowed_set)
+        ]
+    else:
+        allowed_set = set(allowed_projects) if allowed_projects is not None else None
+        matched_bb_projects: list[str] = []
+        fallback_bb_projects: list[str] = []
+        for item in bb_services:
+            if not isinstance(item, dict):
+                continue
+            pid = item.get("project_id")
+            if not (isinstance(pid, str) and pid and pid != "unknown-project"):
+                continue
+            if allowed_set is not None and pid not in allowed_set:
+                continue
+            if pid not in fallback_bb_projects:
+                fallback_bb_projects.append(pid)
+            sid = item.get("gcp_service_id") or resolve_audit_log_service_id(
+                str(item.get("service_name", ""))
             )
+            if sid in unique_id_set and pid not in matched_bb_projects:
+                matched_bb_projects.append(pid)
 
-    except Exception as e:
-        logger.warning(
-            f"Could not execute Cloud Logging query directly ({e}). Returning diagnostic summary."
-        )
-        has_operational_anomaly = False
-        error_count = 0
-        anomaly_details = []
+        resolved_projects = matched_bb_projects or fallback_bb_projects
+        if not resolved_projects:
+            if allowed_projects is not None:
+                resolved_projects = _get_recent_top_spend_projects(
+                    tool_context=tool_context,
+                    allowed_projects=allowed_projects,
+                    limit=5,
+                    lookback_days=7,
+                )
+            elif settings.google_cloud_billing_project:
+                resolved_projects = [settings.google_cloud_billing_project]
+
+    now = datetime.now(UTC)
+    today_start = datetime(now.year, now.month, now.day, tzinfo=UTC)
+    today_iso = today_start.strftime("%Y-%m-%dT00:00:00Z")
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 4. Primary API signal: Cloud Monitoring serviceruntime metrics (always on by default)
+    monitoring_api_metrics = query_service_monitoring_window(
+        service_ids=unique_ids,
+        project_ids=resolved_projects,
+        start_time=today_start,
+        end_time=now,
+    )
+    monitoring_total_requests = sum(int(m["request_count"]) for m in monitoring_api_metrics)
+
+    # 5. Secondary caller detail: Cloud Audit Logs queried per target project (avoids cross-project truncation)
+    findings: list[dict[str, Any]] = []
+    error_count = 0
+    anomaly_details: list[str] = []
+    raw_entries_seen = 0
+    logging_failed = False
+    log_filter = (
+        f"({' OR '.join(f'protoPayload.serviceName="{sid}"' for sid in unique_ids)}) "
+        f'AND timestamp >= "{today_iso}"'
+    )
+
+    if not resolved_projects:
         findings.append(
             {
-                "note": "Audit log query completed with fallback. Ensure local identity has 'roles/logging.viewer'.",
-                "target_services": resolved_services,
-                "target_service_ids": unique_ids,
-                "log_filter_constructed": log_filter,
+                "note": "No permitted target projects resolved for audit log investigation.",
+                "filter": log_filter,
             }
         )
+    else:
+        audit_res = query_service_audit_logs_window(
+            service_ids=unique_ids,
+            project_ids=resolved_projects,
+            start_time=today_iso,
+            end_time=now_iso,
+        )
+        log_filter = str(audit_res["log_filter"])
+        error_count = int(audit_res["error_count"])
+        anomaly_details = list(audit_res["anomaly_details"])
+        raw_entries_seen = int(audit_res["raw_entries_seen"])
+        logging_failed = bool(audit_res["logging_failed"])
+        findings.extend(audit_res["findings"])
+
+        if not findings:
+            if logging_failed:
+                findings.append(
+                    {
+                        "note": "Audit log query completed with fallback. Ensure local identity has 'roles/logging.viewer'.",
+                        "target_services": resolved_services,
+                        "target_projects": resolved_projects,
+                        "target_service_ids": unique_ids,
+                        "log_filter_constructed": log_filter,
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "note": f"Log filter executed successfully across {resolved_projects}, but no audit log entries were found for today ({today_iso}).",
+                        "filter": log_filter,
+                    }
+                )
+
+    # Fold Monitoring 5xx error counts into operational anomaly detection if observed
+    error_count, anomaly_details = _fold_monitoring_errors(
+        monitoring_api_metrics, error_count, anomaly_details
+    )
+
+    has_operational_anomaly = error_count > 0
+    data_access_logs_status, data_access_disclosure = build_data_access_disclosure(
+        raw_entries_seen=raw_entries_seen,
+        logging_failed=logging_failed,
+        monitoring_total_requests=monitoring_total_requests,
+    )
 
     # Save operational anomaly flag and details to session blackboard if present
     if state is not None and not isinstance(state, MagicMock):
@@ -1253,8 +1364,12 @@ def investigate_today_service_logs(
     return {
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),
         "target_services": resolved_services,
+        "target_projects": resolved_projects,
         "audit_service_ids": unique_ids,
         "log_filter": log_filter,
+        "monitoring_api_metrics": monitoring_api_metrics,
+        "data_access_logs_status": data_access_logs_status,
+        "data_access_disclosure": data_access_disclosure,
         "has_operational_anomaly": has_operational_anomaly,
         "error_count": error_count,
         "anomaly_details": anomaly_details,

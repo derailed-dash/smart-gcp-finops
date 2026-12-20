@@ -30,20 +30,25 @@ def test_get_dashboard_endpoint(mock_get_metrics):
     assert response.status_code == 200
     assert response.json() == mock_metrics
     mock_get_metrics.assert_called_once_with(
-        allowed_projects=ANY, client_day=None, client_month_days=None, days=30
+        allowed_projects=ANY, client_day=None, client_month_days=None, days=30, cost_basis="gross"
     )
 
     mock_get_metrics.reset_mock()
 
-    # Test request with clientDay, clientMonthDays, and days query parameters
+    # Test request with clientDay, clientMonthDays, days, and costBasis query parameters
     response_custom = client.get(
-        "/api/dashboard?clientDay=29&clientMonthDays=31&days=14", headers=iap_headers
+        "/api/dashboard?clientDay=29&clientMonthDays=31&days=14&costBasis=net",
+        headers=iap_headers,
     )
     assert response_custom.status_code == 200
     assert response_custom.json() == mock_metrics
     mock_get_metrics.assert_called_once_with(
-        allowed_projects=ANY, client_day=29, client_month_days=31, days=14
+        allowed_projects=ANY, client_day=29, client_month_days=31, days=14, cost_basis="net"
     )
+
+    # Invalid costBasis must be rejected with 422
+    response_invalid = client.get("/api/dashboard?costBasis=invalid", headers=iap_headers)
+    assert response_invalid.status_code == 422
 
 
 @patch("finops_agent.app_utils.dashboard_data.get_actual_dashboard_metrics")

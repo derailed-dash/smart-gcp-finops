@@ -5,8 +5,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from finops_agent.app_utils.dashboard_data import (
     _DASHBOARD_QUERY_CACHE,
-    classify_project,
-    estimate_zombie_cost,
     execute_dashboard_query,
     get_actual_dashboard_metrics,
 )
@@ -19,37 +17,7 @@ def clear_dashboard_cache():
     _DASHBOARD_QUERY_CACHE.clear()
 
 
-def test_classify_project():
-    assert classify_project("my-project-dev") == "dev"
-    assert classify_project("scratch-12345") == "dev"
-    assert classify_project("test-project-dev") == "dev"
-    assert classify_project("vpc-host-npd-01") == "dev"
-
-    assert classify_project("my-project-staging") == "staging"
-    assert classify_project("stg-database") == "staging"
-
-    assert classify_project("my-project-prod") == "prod"
-    assert classify_project("test-project-prod") == "prod"
-
-
-def test_estimate_zombie_cost():
-    # Disks with parsed sizes
-    assert (
-        estimate_zombie_cost({"additionalAttributes": {"size": "100 GB"}}, "UNATTACHED_DISKS")
-        == 10.0
-    )
-    assert (
-        estimate_zombie_cost({"additionalAttributes": {"size": "500 GiB"}}, "UNATTACHED_DISKS")
-        == 50.0
-    )
-    # Disk with unknown size defaults to 40.0
-    assert estimate_zombie_cost({}, "UNATTACHED_DISKS") == 40.0
-
-    # IPs default to 15.0
-    assert estimate_zombie_cost({}, "IDLE_IPS") == 15.0
-
-
-@patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics(mock_get_bq_client, mock_list_zombies):
     # Mock BigQuery Client and query results
@@ -106,31 +74,15 @@ def test_get_actual_dashboard_metrics(mock_get_bq_client, mock_list_zombies):
 
     mock_client.query.side_effect = query_side_effect
 
-    # Mock zombie tools
-    def zombies_side_effect(category):
-        if category == "UNATTACHED_DISKS":
-            return [
-                {
-                    "name": "projects/p1/disks/disk-1",
-                    "displayName": "disk-1",
-                    "project": "projects/p1",
-                    "additionalAttributes": {"size": "200 GB"},
-                }
-            ]
-        return []
-
-    mock_list_zombies.side_effect = zombies_side_effect
-
     # Run the function
     metrics = get_actual_dashboard_metrics()
 
     # Verifications
     assert metrics["mtdSpend"] == 1000.0
     assert metrics["mtdChange"] == 25.0  # (1000 - 800) / 800 * 100
-    assert metrics["zombieWaste"] == 20.0  # 200 GB * 0.10
-    assert len(metrics["zombies"]) == 1
-    assert metrics["zombies"][0]["name"] == "disk-1"
-    assert metrics["zombies"][0]["cost"] == 20.0
+    assert metrics["zombieWaste"] == 0.0
+    assert metrics["zombies"] == []
+    mock_list_zombies.assert_not_called()
     assert len(metrics["explorer"]) == 1
     assert metrics["explorer"][0]["project"] == "test-project-prod"
     assert metrics["explorer"][0]["cost"] == 600.0
@@ -153,10 +105,10 @@ def test_get_actual_dashboard_metrics(mock_get_bq_client, mock_list_zombies):
     assert metrics_custom["forecast"] == 2000.0
 
 
-@patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_with_allowed_projects(mock_get_bq_client, mock_list_zombies):
-    """Test get_actual_dashboard_metrics scopes costs and zombies to allowed projects."""
+    """Test get_actual_dashboard_metrics scopes costs to allowed projects without running zombie scans."""
     mock_client = MagicMock()
     mock_get_bq_client.return_value = mock_client
 
@@ -164,29 +116,14 @@ def test_get_actual_dashboard_metrics_with_allowed_projects(mock_get_bq_client, 
     mock_job.result.return_value = []
     mock_client.query.return_value = mock_job
 
-    mock_list_zombies.return_value = [
-        {
-            "name": "projects/p1/disks/disk-1",
-            "displayName": "disk-1",
-            "project": "projects/p1",
-            "additionalAttributes": {"size": "200 GB"},
-        },
-        {
-            "name": "projects/p2/disks/disk-2",
-            "displayName": "disk-2",
-            "project": "projects/p2",
-            "additionalAttributes": {"size": "200 GB"},
-        },
-    ]
-
     allowed_projects = {"p1"}
     metrics = get_actual_dashboard_metrics(allowed_projects=allowed_projects)
 
     called_sql = mock_client.query.call_args[0][0]
     assert "project.id IN ('p1')" in called_sql
-
-    assert len(metrics["zombies"]) == 2
-    assert all(z["project"] == "p1" for z in metrics["zombies"])
+    assert metrics["zombies"] == []
+    assert metrics["zombieWaste"] == 0.0
+    mock_list_zombies.assert_not_called()
 
 
 def test_execute_dashboard_query_evicts_expired_entries():
@@ -204,7 +141,7 @@ def test_execute_dashboard_query_evicts_expired_entries():
     mock_client.query.assert_not_called()
 
 
-@patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_sorts_allowed_projects(mock_get_bq_client, mock_list_zombies):
     """Verify project IN (...) clause is deterministically sorted for stable query cache keys."""
@@ -222,7 +159,7 @@ def test_get_actual_dashboard_metrics_sorts_allowed_projects(mock_get_bq_client,
     assert "project.id IN ('a-proj', 'm-proj', 'z-proj')" in called_sql
 
 
-@patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_sorts_dates_across_year_boundary(
     mock_get_bq_client, mock_list_zombies
@@ -261,7 +198,7 @@ def test_get_actual_dashboard_metrics_sorts_dates_across_year_boundary(
     ]
 
 
-@patch("finops_agent.app_utils.dashboard_data.list_zombie_resources")
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_rejects_trailing_newline_project_id(
     mock_get_bq_client, mock_list_zombies
@@ -290,7 +227,7 @@ def test_count_statistical_anomalies_and_scoped_projects_count():
     assert count_statistical_anomalies([2.0, 2.0, 2.0, 2.0, 2.0, 8.0]) == 1
 
     with (
-        patch("finops_agent.app_utils.dashboard_data.list_zombie_resources", return_value=[]),
+        patch("finops_agent.app_utils.zombie_tools.list_zombie_resources", return_value=[]),
         patch("finops_agent.app_utils.dashboard_data._get_bq_client") as mock_get_bq_client,
     ):
         mock_client = MagicMock()
@@ -301,3 +238,64 @@ def test_count_statistical_anomalies_and_scoped_projects_count():
 
         metrics = get_actual_dashboard_metrics(allowed_projects={"proj-a", "proj-b"})
         assert metrics["scopedProjectsCount"] == 2
+
+
+@patch("finops_agent.app_utils.zombie_tools.list_zombie_resources")
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_skips_zombie_scan_excludes_tax_and_supports_net_basis(
+    mock_get_bq_client, mock_list_zombies
+):
+    """Verify dashboard skips CAI zombie scans, excludes tax/adjustment rows, and supports gross vs net."""
+    mock_client = MagicMock()
+    mock_get_bq_client.return_value = mock_client
+    now_utc = datetime.now(UTC)
+
+    mock_month_row = MagicMock()
+    mock_month_row.billing_month = now_utc.strftime("%Y-%m")
+    mock_month_row.monthly_cost = 1000.0
+    mock_month_row.monthly_net_cost = 850.0
+    mock_month_row.currency = "GBP"
+
+    executed_sqls: list[str] = []
+
+    def query_side_effect(sql):
+        executed_sqls.append(sql)
+        mock_job = MagicMock()
+        if "FORMAT_TIMESTAMP" in sql:
+            mock_job.result.return_value = [mock_month_row]
+        elif "MAX(usage_start_time)" in sql:
+            max_row = MagicMock()
+            max_row.max_day = now_utc.day
+            mock_job.result.return_value = [max_row]
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_client.query.side_effect = query_side_effect
+
+    gross_metrics = get_actual_dashboard_metrics()
+    mock_list_zombies.assert_not_called()
+    assert gross_metrics["zombies"] == []
+    assert gross_metrics["zombieWaste"] == 0.0
+    assert len(executed_sqls) == 4
+    for sql in executed_sqls:
+        assert "cost_type NOT IN ('tax', 'adjustment')" in sql
+        assert "export_time >=" in sql
+    assert gross_metrics["costBasis"] == "gross"
+    assert gross_metrics["mtdSpend"] == 1000.0
+    assert gross_metrics["mtdGrossSpend"] == 1000.0
+    assert gross_metrics["mtdNetSpend"] == 850.0
+    assert gross_metrics["creditsTotal"] == -150.0
+
+    executed_sqls.clear()
+    net_metrics = get_actual_dashboard_metrics(cost_basis="net")
+    mock_list_zombies.assert_not_called()
+    assert any("UNNEST(credits)" in sql for sql in executed_sqls if "DATE(usage_start_time)" in sql)
+    assert any(
+        "UNNEST(credits)" in sql for sql in executed_sqls if "project.id as project_id" in sql
+    )
+    assert net_metrics["costBasis"] == "net"
+    assert net_metrics["mtdSpend"] == 850.0
+    assert net_metrics["mtdGrossSpend"] == 1000.0
+    assert net_metrics["mtdNetSpend"] == 850.0
+    assert net_metrics["creditsTotal"] == -150.0

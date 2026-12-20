@@ -258,8 +258,9 @@ def get_dashboard(
     clientDay: int | None = None,
     clientMonthDays: int | None = None,
     days: int = Query(default=30, ge=1, le=365),
+    costBasis: str = Query(default="gross", pattern="^(gross|net)$"),
 ) -> dict:
-    """Returns actual real-time executive dashboard metrics from BQ and CAI."""
+    """Returns real-time executive dashboard metrics from BigQuery billing exports."""
     from finops_agent.app_utils.dashboard_data import get_actual_dashboard_metrics
 
     user_email = _get_user_email(request)
@@ -273,11 +274,16 @@ def get_dashboard(
             client_day=clientDay,
             client_month_days=clientMonthDays,
             days=days,
+            cost_basis=costBasis,
         )
     except Exception as e:
         logger.error(f"Error compiling dashboard metrics: {e}")
         return {
+            "costBasis": costBasis,
             "mtdSpend": 0.0,
+            "mtdGrossSpend": 0.0,
+            "mtdNetSpend": 0.0,
+            "creditsTotal": 0.0,
             "mtdChange": 0.0,
             "forecast": 0.0,
             "forecastLabel": "Projected end-of-month",
@@ -297,6 +303,8 @@ TOOL_FRIENDLY_NAMES: dict[str, str] = {
     "get_today_top_services_and_usage": "Discovering Today's Active Services",
     "investigate_today_service_logs": "Auditing Today's Service Logs",
     "get_precomputed_spend_analysis": "Analysing Spend and Cost Trends",
+    "get_spike_forensics": "Running SKU & Hourly Spend Forensics",
+    "investigate_service_telemetry_window": "Correlating Historical Telemetry & Logs",
     "get_precomputed_root_cause": "Analysing Cost Spike Root Cause",
     "list_zombie_resources": "Scanning for Unused Zombie Assets",
     "get_cai_metadata_for_resources": "Retrieving Real-Time Asset Metadata",
@@ -580,7 +588,9 @@ async def chat_stream(request: Request):
                                 yield (
                                     "data: "
                                     + json.dumps(
-                                        {"reasoning": f"✅ Tool Complete: {fname} response received\n"}
+                                        {
+                                            "reasoning": f"✅ Tool Complete: {fname} response received\n"
+                                        }
                                     )
                                     + "\n\n"
                                 )

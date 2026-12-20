@@ -396,7 +396,7 @@ def test_get_precomputed_spend_analysis_includes_low_spend_days_in_anomaly_basel
     mock_bq_client.query.side_effect = query_side_effect
     try:
         res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
-        assert "HAVING daily_cost > 0.01" in seen_sql[0]
+        assert "HAVING gross_daily_cost > 0.01 OR ABS(net_daily_cost) > 0.01" in seen_sql[0]
         assert len(res["recentSpikes"]) == 1
         assert res["anomaliesCount"] == 1
     finally:
@@ -514,3 +514,266 @@ def test_in_memory_bq_cache_evicts_lru_sessions(mock_settings, mock_bq_client):
             assert not any("SELECT 2" in q for q in cached_queries)
     finally:
         tools._IN_MEMORY_BQ_CACHE.clear()
+
+
+def test_get_precomputed_root_cause_export_time_buffer_and_excludes_tax(
+    mock_bq_client, mock_settings, mock_context
+):
+    """Verify get_precomputed_root_cause uses a +2 day export_time buffer and excludes tax/adjustment."""
+    from finops_agent.app_utils.tools import get_precomputed_root_cause
+
+    token = ALLOWED_PROJECTS_VAR.set({"proj-a"})
+    try:
+        mock_bq_client.query.return_value.result.return_value = []
+        get_precomputed_root_cause("2026-12-19", mock_context)
+        called_sql = mock_bq_client.query.call_args[0][0]
+        assert "export_time < TIMESTAMP_ADD(TIMESTAMP('2026-12-19'), INTERVAL 3 DAY)" in called_sql
+        assert (
+            "usage_start_time < TIMESTAMP_ADD(TIMESTAMP('2026-12-19'), INTERVAL 1 DAY)"
+            in called_sql
+        )
+        assert "cost_type NOT IN ('tax', 'adjustment')" in called_sql
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
+
+
+def test_get_today_top_services_uses_dynamic_top_spend_projects(
+    mock_bq_client, mock_settings, mock_context
+):
+    """Verify Monitoring and Audit Log probes target top 7-day spend projects rather than name heuristics."""
+    mock_context.state["allowed_projects"] = ["alpha-billing", "beta-ai", "gamma-idle"]
+    seen_sqls: list[str] = []
+
+    def query_side_effect(sql):
+        seen_sqls.append(sql)
+        mock_job = MagicMock()
+        if "INFORMATION_SCHEMA.JOBS_BY_PROJECT" in sql:
+            mock_job.result.return_value = []
+        elif "usage_start_time >= TIMESTAMP(CURRENT_DATE())" in sql:
+            mock_job.result.return_value = []
+        elif "INTERVAL 7 DAY" in sql:
+            mock_job.result.return_value = [{"project_id": "beta-ai", "total_cost": 120.0}]
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_bq_client.query.side_effect = query_side_effect
+
+    mock_ts = MagicMock()
+    mock_ts.resource.labels = {"service": "generativelanguage.googleapis.com"}
+    mock_ts.metric.labels = {}
+    mock_point = MagicMock()
+    mock_point.value.int64_value = 17
+    mock_ts.points = [mock_point]
+
+    mock_mon_client = MagicMock()
+    mock_mon_client.list_time_series.return_value = [mock_ts]
+
+    mock_log_entry = MagicMock()
+    mock_log_entry.to_api_repr.return_value = {
+        "protoPayload": {"serviceName": "aiplatform.googleapis.com"}
+    }
+    mock_log_client = MagicMock()
+    mock_log_client.list_entries.return_value = iter([mock_log_entry])
+
+    with (
+        patch("google.auth.default", return_value=(MagicMock(), "billing-proj")),
+        patch("google.cloud.monitoring_v3.MetricServiceClient", return_value=mock_mon_client),
+        patch("google.cloud.logging.Client", return_value=mock_log_client),
+    ):
+        res = get_today_top_services_and_usage(tool_context=mock_context, force_refresh=True)
+
+    today_queries = [s for s in seen_sqls if "usage_start_time >= TIMESTAMP(CURRENT_DATE())" in s]
+    assert today_queries and "export_time >= TIMESTAMP(CURRENT_DATE())" in today_queries[0]
+    assert "cost_type NOT IN ('tax', 'adjustment')" in today_queries[0]
+
+    mon_projects = [
+        c.kwargs["request"]["name"] for c in mock_mon_client.list_time_series.call_args_list
+    ]
+    assert "projects/beta-ai" in mon_projects
+    assert "projects/gamma-idle" not in mon_projects
+
+    log_resources = [
+        r for c in mock_log_client.list_entries.call_args_list for r in c.kwargs["resource_names"]
+    ]
+    assert "projects/beta-ai" in log_resources
+    assert "projects/gamma-idle" not in log_resources
+
+    audit_items = [s for s in res["top_services"] if s.get("source") == "RealTimeCloudLogging"]
+    assert any(item["project_id"] == "beta-ai" for item in audit_items)
+
+
+def test_investigate_today_service_logs_scoped_projects_monitoring_and_disclosure(mock_context):
+    """Verify log investigation scopes to spiking projects, enforces allowed_projects, uses Monitoring, and discloses disabled Data Access logs."""
+    mock_context.state["allowed_projects"] = ["proj-spike", "proj-noisy-1", "proj-noisy-2"]
+    mock_context.state["today_top_services"] = [
+        {
+            "service_name": "Gemini API",
+            "gcp_service_id": "generativelanguage.googleapis.com",
+            "project_id": "proj-spike",
+        }
+    ]
+
+    mock_ts = MagicMock()
+    mock_ts.resource.labels = {"service": "generativelanguage.googleapis.com"}
+    mock_ts.metric.labels = {
+        "method": "GenerateContent",
+        "response_code_class": "2xx",
+    }
+    mock_point = MagicMock()
+    mock_point.value.int64_value = 42
+    mock_ts.points = [mock_point]
+
+    mock_mon_client = MagicMock()
+    mock_mon_client.list_time_series.return_value = [mock_ts]
+
+    mock_log_client = MagicMock()
+    mock_log_client.list_entries.return_value = []
+
+    with (
+        patch("google.auth.default", return_value=(MagicMock(), "billing-proj")),
+        patch("google.cloud.monitoring_v3.MetricServiceClient", return_value=mock_mon_client),
+        patch("google.cloud.logging.Client", return_value=mock_log_client),
+    ):
+        res = investigate_today_service_logs(tool_context=mock_context)
+
+        assert res["target_projects"] == ["proj-spike"]
+        log_resources = [
+            r
+            for c in mock_log_client.list_entries.call_args_list
+            for r in c.kwargs["resource_names"]
+        ]
+        assert log_resources == ["projects/proj-spike"]
+        assert res["data_access_logs_status"] == "no_entries_may_be_disabled"
+        assert "Data Access" in res["data_access_disclosure"]
+        assert "serviceruntime" in res["data_access_disclosure"]
+        assert any(m["request_count"] == 42 for m in res["monitoring_api_metrics"])
+
+        # Explicit target_projects must intersect with allowed_projects (no unauthorised leaks)
+        mock_log_client.list_entries.reset_mock()
+        res_explicit = investigate_today_service_logs(
+            target_services=["Gemini API"],
+            target_projects=["proj-spike", "proj-unauthorised"],
+            tool_context=mock_context,
+        )
+        assert res_explicit["target_projects"] == ["proj-spike"]
+        explicit_resources = [
+            r
+            for c in mock_log_client.list_entries.call_args_list
+            for r in c.kwargs["resource_names"]
+        ]
+        assert explicit_resources == ["projects/proj-spike"]
+
+
+def test_get_precomputed_spend_analysis_excludes_tax_and_supports_net_basis(
+    mock_bq_client, mock_settings, mock_context
+):
+    """Verify spend analysis excludes tax/adjustment rows and supports gross vs net (after credits) basis."""
+    import datetime as dt
+
+    token = ALLOWED_PROJECTS_VAR.set(None)
+    today = dt.datetime.now(dt.UTC).date()
+    daily_rows = [
+        {
+            "usage_date": today.isoformat(),
+            "service_description": "Gemini API",
+            "daily_cost": 100.0,
+            "gross_daily_cost": 100.0,
+            "net_daily_cost": 80.0,
+        }
+    ]
+    net_daily_rows = [
+        {
+            "usage_date": today.isoformat(),
+            "service_description": "Gemini API",
+            "daily_cost": 80.0,
+            "gross_daily_cost": 100.0,
+            "net_daily_cost": 80.0,
+        }
+    ]
+    period_rows = [
+        {
+            "is_current_period": True,
+            "project_id": "proj-a",
+            "service_description": "Gemini API",
+            "sku_description": "Tokens",
+            "period_cost": 100.0,
+            "currency": "GBP",
+        }
+    ]
+    net_period_rows = [
+        {
+            "is_current_period": True,
+            "project_id": "proj-a",
+            "service_description": "Gemini API",
+            "sku_description": "Tokens",
+            "period_cost": 80.0,
+            "currency": "GBP",
+        }
+    ]
+    seen_sql: list[str] = []
+
+    def query_side_effect(sql):
+        seen_sql.append(sql)
+        mock_job = MagicMock()
+        is_net_query = "UNNEST(credits)" in sql
+        if "DATE(usage_start_time)" in sql:
+            mock_job.result.return_value = (
+                net_daily_rows if "UNNEST(credits) AS c), 0))) as daily_cost" in sql else daily_rows
+            )
+        elif "is_current_period" in sql:
+            mock_job.result.return_value = net_period_rows if is_net_query else period_rows
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_bq_client.query.side_effect = query_side_effect
+    try:
+        gross_res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
+        assert len(seen_sql) == 3
+        for sql in seen_sql:
+            assert "cost_type NOT IN ('tax', 'adjustment')" in sql
+        assert gross_res["costBasis"] == "gross"
+        assert gross_res["mtdSpend"] == 100.0
+        assert gross_res["mtdGrossSpend"] == 100.0
+        assert gross_res["mtdNetSpend"] == 80.0
+        assert gross_res["creditsTotal"] == -20.0
+        assert "precomputed_spend_analysis_30_gross" in mock_context.state
+
+        seen_sql.clear()
+        net_res = get_precomputed_spend_analysis(
+            days=30, cost_basis="net", tool_context=mock_context
+        )
+        assert len(seen_sql) == 3
+        for sql in seen_sql:
+            assert "cost_type NOT IN ('tax', 'adjustment')" in sql
+            assert "UNNEST(credits)" in sql
+        assert net_res["costBasis"] == "net"
+        assert net_res["mtdSpend"] == 80.0
+        assert net_res["mtdGrossSpend"] == 100.0
+        assert net_res["mtdNetSpend"] == 80.0
+        assert net_res["creditsTotal"] == -20.0
+        assert "precomputed_spend_analysis_30_net" in mock_context.state
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
+
+
+def test_get_precomputed_spend_analysis_preserves_zero_net_rows(
+    mock_bq_client, mock_settings, mock_context
+):
+    """H2 regression: q1 HAVING keeps 100%-credited net-zero days via gross_daily_cost / ABS(net_daily_cost)."""
+    token = ALLOWED_PROJECTS_VAR.set(None)
+    seen_sql: list[str] = []
+
+    def capture(sql):
+        seen_sql.append(sql)
+        job = MagicMock()
+        job.result.return_value = []
+        return job
+
+    mock_bq_client.query.side_effect = capture
+    try:
+        get_precomputed_spend_analysis(days=30, cost_basis="net", tool_context=mock_context)
+        assert "HAVING gross_daily_cost > 0.01 OR ABS(net_daily_cost) > 0.01" in seen_sql[0]
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
