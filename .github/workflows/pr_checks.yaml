@@ -6,10 +6,14 @@ on:
       - main
     paths:
       - 'agent/**'
+      - 'bff/**'
+      - 'frontend/**'
       - 'data_ingestion/**'
       - 'tests/**'
       - 'deployment/**'
+      - 'pyproject.toml'
       - 'uv.lock'
+      - '.github/workflows/pr_checks.yaml'
 
 jobs:
   test:
@@ -43,10 +47,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install uv and dependencies
-        run: |
-          pip install uv==0.11.16
-          uv sync --locked
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --locked
 
       - name: Run unit tests
         run: uv run pytest tests/unit
