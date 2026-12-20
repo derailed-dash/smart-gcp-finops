@@ -29,6 +29,7 @@ import json
 import logging
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -65,6 +66,7 @@ _NON_PROD_PATTERN = re.compile(
 )
 
 BQ_ON_DEMAND_USD_PER_TB = 6.25
+LIVE_JOBS_CACHE_TTL_SECONDS = 120
 _MAX_SQL_SNIPPET_CHARS = 300
 _MAX_RUN_LIST_PAGES = 20
 _DISCOVERY_BUILD_LOCK = threading.Lock()
@@ -763,8 +765,11 @@ def get_top_bigquery_cost_jobs(
     else:
         cache_scope = "all"
 
+    ttl_bucket = int(time.time() // LIVE_JOBS_CACHE_TTL_SECONDS)
     state = getattr(tool_context, "state", None)
-    cache_key = f"top_bq_jobs_{clamped_hours}h_{clamped_limit}_{cache_scope}_{bq_region}"
+    cache_key = (
+        f"top_bq_jobs_{clamped_hours}h_{clamped_limit}_{cache_scope}_{bq_region}_{ttl_bucket}"
+    )
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
@@ -796,7 +801,7 @@ def get_top_bigquery_cost_jobs(
     if allowed_projects is not None:
         thread_state["allowed_projects"] = list(allowed_projects)
     thread_session = SimpleNamespace(
-        id=getattr(getattr(tool_context, "session", None), "id", "default")
+        id=f"{getattr(getattr(tool_context, 'session', None), 'id', 'default')}-t{ttl_bucket}"
     )
     thread_ctx = SimpleNamespace(state=thread_state, session=thread_session)
 

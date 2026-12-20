@@ -26,6 +26,7 @@ How:
 
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -155,7 +156,8 @@ def _check_billing_budgets(
                     covered_numbers.add(num)
 
         notif = budget.get("notificationsRule", {}) or {}
-        if not notif.get("pubsubTopic"):
+        # Cloud Billing Budget API v1 forbids notificationsRule.pubsubTopic when spendCap is set.
+        if not budget.get("spendCap") and not notif.get("pubsubTopic"):
             findings.append(
                 _make_finding(
                     "MEDIUM",
@@ -322,11 +324,26 @@ def _audit_bigquery_guardrails_project(
         has_custom_daily_cap = False
         daily_metric_found = False
         for metric in metrics:
-            m_name = str(metric.get("displayName") or metric.get("metric") or "")
-            if "QueryUsagePerDay" not in m_name and "QueryUsagePerUserPerDay" not in m_name:
+            metric_id = str(metric.get("metric") or "")
+            display_name = str(metric.get("displayName") or "")
+            limits = metric.get("consumerQuotaLimits", []) or []
+            limit_names = " ".join(
+                str(lim.get("name") or "") for lim in limits if isinstance(lim, dict)
+            )
+            is_daily_query_metric = (
+                metric_id == "bigquery.googleapis.com/quota/query/usage"
+                or "query usage per day" in display_name.lower()
+                or "QueryUsagePerDay" in display_name
+                or "QueryUsagePerUserPerDay" in display_name
+                or "QueryUsagePerDay" in metric_id
+                or "QueryUsagePerUserPerDay" in metric_id
+                or "QueryUsagePerDay" in limit_names
+                or "QueryUsagePerUserPerDay" in limit_names
+            )
+            if not is_daily_query_metric:
                 continue
             daily_metric_found = True
-            for limit_obj in metric.get("consumerQuotaLimits", []) or []:
+            for limit_obj in limits:
                 for bucket in limit_obj.get("quotaBuckets", []) or []:
                     override = bucket.get("consumerOverride")
                     if override is None:
@@ -503,8 +520,9 @@ def audit_cost_guardrails(
             "audit_notes": ["No permitted target projects resolved for cost guardrail audit."],
         }
 
+    ttl_bucket = int(time.time() // 120)
     state = getattr(tool_context, "state", None)
-    cache_key = f"cost_guardrails_{clean_project or 'top'}_{clamped_limit}"
+    cache_key = f"cost_guardrails_{clean_project or 'top'}_{clamped_limit}_{ttl_bucket}"
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
@@ -562,7 +580,9 @@ def audit_cost_guardrails(
         thread_state: dict[str, Any] = {}
         if allowed_projects is not None:
             thread_state["allowed_projects"] = list(allowed_projects)
-        session_id = getattr(getattr(tool_context, "session", None), "id", "default")
+        session_id = (
+            f"{getattr(getattr(tool_context, 'session', None), 'id', 'default')}-t{ttl_bucket}"
+        )
 
         def audit_one_project(proj: str) -> tuple[list[dict[str, str]], list[str]]:
             p_findings: list[dict[str, str]] = []

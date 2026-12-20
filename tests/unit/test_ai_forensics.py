@@ -229,7 +229,12 @@ def test_get_ai_spend_forensics_sql_scoping_and_caching(mock_context):
         assert "TO_JSON_STRING(system_labels)" in sql
         assert "UNNEST(credits)" in sql
         assert "project.id = 'proj-ai'" in sql
+        assert "ORDER BY GREATEST(cost, prev_cost) DESC" in sql
+        assert "DATE(usage_start_time) > DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)" in sql
+        assert "DATE(usage_start_time) <= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)" in sql
         assert res["cost_basis"] == "net"
+        assert res["rows_truncated"] is False
+        assert res["includes_partial_today"] is True
         assert res["ai_sku_economics"]["total_cost"] == 25.0
         assert res["data_access_logs_status"] == "no_entries_may_be_disabled"
 
@@ -429,4 +434,5 @@ def test_ai_forensics_review_regressions(mock_context):
         get_ai_spend_forensics(days=7, tool_context=mock_context)
     scoped_sql = mock_client.query.call_args_list[0][0][0]
     assert "usage_start_time < TIMESTAMP(DATE_SUB" not in scoped_sql
-    assert "DATE(usage_start_time) >= DATE_SUB" in scoped_sql
+    assert "DATE(usage_start_time) > DATE_SUB" in scoped_sql
+    assert "DATE(usage_start_time) <= DATE_SUB" in scoped_sql

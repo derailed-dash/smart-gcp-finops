@@ -137,9 +137,14 @@ export default function App() {
     try {
       let copied = false
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(markdown)
-        copied = true
-      } else {
+        try {
+          await navigator.clipboard.writeText(markdown)
+          copied = true
+        } catch {
+          // Fall through to legacy textarea copy when Clipboard API rejects (e.g. unfocused doc)
+        }
+      }
+      if (!copied) {
         const textarea = document.createElement('textarea')
         textarea.value = markdown
         textarea.style.position = 'fixed'

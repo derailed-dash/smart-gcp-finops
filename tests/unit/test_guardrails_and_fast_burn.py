@@ -104,12 +104,13 @@ def test_audit_cost_guardrails_checks_budgets_run_bq_and_api_keys():
                 "metrics": [
                     {
                         "metric": "bigquery.googleapis.com/quota/query/usage",
-                        "displayName": "QueryUsagePerDay",
+                        "displayName": "Query usage per day",
                         "consumerQuotaLimits": [
                             {
+                                "name": "projects/proj-a-dev/services/bigquery.googleapis.com/consumerQuotaMetrics/bigquery.googleapis.com%2Fquota%2Fquery%2Fusage/limits/%2Fd%2Fproject",
                                 "quotaBuckets": [
                                     {"defaultLimit": "-1"}  # unlimited, no override
-                                ]
+                                ],
                             }
                         ],
                     }
@@ -396,7 +397,14 @@ def test_batch5_review_regressions():
                         "budgetFilter": {"projects": ["projects/999999"]},
                         "thresholdRules": [{}],  # missing thresholdPercent
                         "notificationsRule": {"pubsubTopic": "projects/p/topics/t"},
-                    }
+                    },
+                    {
+                        "displayName": "Spend Cap Budget",
+                        "budgetFilter": {"projects": ["projects/999999"]},
+                        "spendCap": {"currencyCode": "GBP", "units": "100"},
+                        "thresholdRules": [{"thresholdPercent": 0.5}],
+                        "notificationsRule": {},  # pubsubTopic forbidden when spendCap is set
+                    },
                 ]
             }
             api.billingAccounts.return_value.budgets.return_value.list.return_value = req
@@ -452,6 +460,10 @@ def test_batch5_review_regressions():
     )
     # Missing thresholdPercent flagged
     assert any("below 100%" in f["issue"] for f in res["findings"])
+    # Spend Cap budget must NOT be flagged for missing Pub/Sub notification hook
+    assert not any(
+        f["resource"] == "Spend Cap Budget" and "Pub/Sub" in f["issue"] for f in res["findings"]
+    )
     # Paginated serviceusage + -1 override still flagged as no custom cap
     assert any(f["category"] == "bigquery_quota" for f in res["findings"])
 
@@ -506,3 +518,51 @@ def test_batch5_review_regressions():
     assert multi_res["status"] == "ok"
     assert multi_res["target_projects"] == ["proj-a", "proj-b"]
     assert mock_bq.call_count == 2
+
+    # 6. fast_burn_monitor surfaces BQ project_errors even when alerts == []
+    with (
+        patch(
+            "finops_agent.app_utils.fast_burn_monitor.query_service_monitoring_window",
+            return_value=[],
+        ),
+        patch(
+            "finops_agent.app_utils.fast_burn_monitor.get_top_bigquery_cost_jobs",
+            return_value={
+                "total_estimated_cost_usd": 0.0,
+                "total_tb_billed": 0.0,
+                "jobs": [],
+                "project_errors": ["proj-a (region-us): 403 bigquery.jobs.listAll"],
+            },
+        ),
+    ):
+        err_report = evaluate_fast_burn(project_ids=["proj-a"], bq_usd_threshold=5.0)
+    assert err_report["alerts"] == []
+    assert err_report["bigquery_summary"]["project_errors"] == [
+        "proj-a (region-us): 403 bigquery.jobs.listAll"
+    ]
+    err_digest = format_fast_burn_digest(err_report)
+    assert "Audit / Permission Warnings" in err_digest["markdown"]
+    assert "bigquery.jobs.listAll" in err_digest["markdown"]
+    assert "1 warning(s)" in err_digest["slack_payload"]["text"]
+
+    # 7. get_top_bigquery_cost_jobs cache expires after 120s TTL bucket flips
+    ttl_ctx = _make_tool_context(allowed_projects=["proj-a"])
+    with (
+        patch("finops_agent.app_utils.serverless_forensics.time.time", return_value=1000.0),
+        patch(
+            "finops_agent.app_utils.serverless_forensics.execute_cached_bigquery_sql",
+            return_value=[],
+        ) as mock_ttl_bq,
+    ):
+        get_top_bigquery_cost_jobs(hours=24, project_id="proj-a", tool_context=ttl_ctx)
+        get_top_bigquery_cost_jobs(hours=24, project_id="proj-a", tool_context=ttl_ctx)
+        assert mock_ttl_bq.call_count == 1
+    with (
+        patch("finops_agent.app_utils.serverless_forensics.time.time", return_value=1200.0),
+        patch(
+            "finops_agent.app_utils.serverless_forensics.execute_cached_bigquery_sql",
+            return_value=[],
+        ) as mock_ttl_bq2,
+    ):
+        get_top_bigquery_cost_jobs(hours=24, project_id="proj-a", tool_context=ttl_ctx)
+        assert mock_ttl_bq2.call_count == 1

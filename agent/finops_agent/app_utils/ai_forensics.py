@@ -411,9 +411,13 @@ def get_ai_spend_forensics(
             f"export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback * 2} DAY))\n"
             f"  AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback * 2} DAY))"
         )
-        # Use DATE(usage_start_time) in CASE expressions so partition filter pushdown stays unambiguous
-        curr_cond = f"DATE(usage_start_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL {lookback} DAY)"
-        prev_cond = f"DATE(usage_start_time) < DATE_SUB(CURRENT_DATE(), INTERVAL {lookback} DAY)"
+        # Use DATE(usage_start_time) in CASE expressions so partition filter pushdown stays unambiguous.
+        # Keep both halves at equal calendar-day counts (current includes partial today).
+        curr_cond = f"DATE(usage_start_time) > DATE_SUB(CURRENT_DATE(), INTERVAL {lookback} DAY)"
+        prev_cond = (
+            f"DATE(usage_start_time) > DATE_SUB(CURRENT_DATE(), INTERVAL {lookback * 2} DAY) "
+            f"AND DATE(usage_start_time) <= DATE_SUB(CURRENT_DATE(), INTERVAL {lookback} DAY)"
+        )
         capped_days = min(lookback, 7)
         if lookback > 7:
             telemetry_window_capped_days = capped_days
@@ -446,7 +450,7 @@ WHERE {time_filter}
   {project_filter}
 GROUP BY 1, 2, 3, 4, 5
 HAVING cost > 0 OR prev_cost > 0
-ORDER BY cost DESC
+ORDER BY GREATEST(cost, prev_cost) DESC
 LIMIT 100;
 """
 
@@ -516,7 +520,10 @@ LIMIT 100;
         "anomaly_details": anomaly_details,
         "data_access_logs_status": status,
         "data_access_disclosure": disclosure,
+        "rows_truncated": len(rows) >= 100,
     }
+    if not date_str:
+        result["includes_partial_today"] = True
     if telemetry_window_capped_days is not None:
         result["telemetry_window_capped_days"] = telemetry_window_capped_days
 

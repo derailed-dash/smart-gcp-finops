@@ -110,7 +110,11 @@ resource "google_cloud_scheduler_job" "fast_burn_alert_schedule" {
 
   http_target {
     http_method = "POST"
-    uri         = "https://${var.google_cloud_region}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${each.value}/jobs/${google_cloud_run_v2_job.fast_burn_alert[each.key].name}:run"
+    uri         = "https://run.googleapis.com/v2/projects/${each.value}/locations/${var.google_cloud_region}/jobs/${google_cloud_run_v2_job.fast_burn_alert[each.key].name}:run"
+    headers = {
+      "Content-Type" = "application/json"
+    }
+    body = base64encode("{}")
 
     oauth_token {
       service_account_email = google_service_account.app_sa[each.key].email

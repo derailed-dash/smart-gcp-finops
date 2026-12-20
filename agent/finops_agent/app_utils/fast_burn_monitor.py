@@ -155,7 +155,7 @@ def evaluate_fast_burn(
 
     bq_ctx = SimpleNamespace(
         state={"allowed_projects": list(clean_projects)},
-        session=SimpleNamespace(id="fast-burn-monitor"),
+        session=SimpleNamespace(id=f"fast-burn-{curr_end}"),
     )
     bq_res = get_top_bigquery_cost_jobs(
         hours=lb_hours,
@@ -164,6 +164,13 @@ def evaluate_fast_burn(
         limit=5,
         tool_context=bq_ctx,
     )
+    bq_errors = list(bq_res.get("project_errors") or [])
+    if bq_errors:
+        logger.warning(
+            "Fast-burn BigQuery check encountered %d project error(s): %s",
+            len(bq_errors),
+            "; ".join(bq_errors),
+        )
     bq_est = float(bq_res.get("total_estimated_cost_usd", 0.0) or 0.0)
     if bq_est >= bq_usd_threshold:
         top_job = (bq_res.get("jobs") or [{}])[0]
@@ -196,6 +203,7 @@ def evaluate_fast_burn(
             "total_estimated_cost_usd": bq_est,
             "total_tb_billed": float(bq_res.get("total_tb_billed", 0.0) or 0.0),
             "top_jobs": list(bq_res.get("jobs") or [])[:3],
+            "project_errors": bq_errors,
         },
     }
 
@@ -203,21 +211,53 @@ def evaluate_fast_burn(
 def format_fast_burn_digest(report: dict[str, Any]) -> dict[str, Any]:
     """Formats a fast-burn evaluation report as Markdown and a Slack Block Kit payload."""
     alerts = report.get("alerts") or []
+    bq_errors = list((report.get("bigquery_summary") or {}).get("project_errors") or [])
     checked_at = str(report.get("checked_at") or "")
     header = f"FinSavant Fast-Burn Alert Digest ({checked_at})"
 
+    def _append_error_footer(md_lines: list[str], slack_blocks: list[dict[str, Any]]) -> None:
+        if not bq_errors:
+            return
+        md_lines.extend(["", "**Audit / Permission Warnings:**"])
+        slack_warn_lines = ["*Audit / Permission Warnings:*"]
+        for err in bq_errors:
+            err_text = str(err)
+            md_lines.append(f"- {err_text}")
+            slack_err = err_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            slack_warn_lines.append(f"• {slack_err}")
+        slack_blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "\n".join(slack_warn_lines)},
+            }
+        )
+
     if not alerts:
-        md = f"### {header}\n\nNo fast-burn anomalies detected across {len(report.get('target_projects') or [])} project(s)."
+        md_lines = [
+            f"### {header}",
+            "",
+            f"No fast-burn anomalies detected across {len(report.get('target_projects') or [])} project(s).",
+        ]
+        blocks: list[dict[str, Any]] = [
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "\n".join(md_lines)},
+            }
+        ]
+        _append_error_footer(md_lines, blocks)
         return {
-            "markdown": md,
+            "markdown": "\n".join(md_lines),
             "slack_payload": {
-                "text": f"{header}: No fast-burn anomalies detected.",
-                "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": md}}],
+                "text": (
+                    f"{header}: No fast-burn anomalies detected"
+                    + (f" ({len(bq_errors)} warning(s))." if bq_errors else ".")
+                ),
+                "blocks": blocks,
             },
         }
 
     lines = [f"### {header}", "", f"**{len(alerts)} anomaly signal(s) detected:**", ""]
-    blocks: list[dict[str, Any]] = [
+    blocks = [
         {
             "type": "section",
             "text": {
@@ -243,6 +283,7 @@ def format_fast_burn_digest(report: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    _append_error_footer(lines, blocks)
     return {
         "markdown": "\n".join(lines),
         "slack_payload": {
