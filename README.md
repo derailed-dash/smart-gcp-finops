@@ -263,6 +263,8 @@ IAP is enabled. Access the deployments via their respective custom domain URLs:
 * **Staging / Dev Endpoint**: [https://smart-finops-dev.just2good.co.uk/](https://smart-finops-dev.just2good.co.uk/)
 * **Production Endpoint**: [https://smart-finops.just2good.co.uk/](https://smart-finops.just2good.co.uk/)
 
+> **Using external `@gmail.com` accounts with IAP?** Cloud Run's default Google-managed OAuth client is Internal/Workspace-only. Follow [External (`@gmail.com`) Users & Custom OAuth for Cloud Run IAP](deployment/README.md#4-external-gmailcom-users--custom-oauth-for-cloud-run-iap) to bind a custom External OAuth client.
+
 
 ## IAM Permissions & Validation
 

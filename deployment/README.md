@@ -229,7 +229,7 @@ This table is the single source of truth for IAM permissions across identities a
 | **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes Cloud Assist / Recommender MCP tools. |
 | **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`) and live `optimize_costs` rightsizing insights across all org projects. (`roles/cloudaicompanion.user` grants `geminicloudassist.agents.invoke`; `mcp.tools.call` is provided by `roles/geminicloudassist.user` on the deploy/quota projects via `x-goog-user-project`.) |
 | **App SA** | Standalone / Orgless Projects (`orgless_monitored_project_ids`) | `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) once listed in `orgless_monitored_project_ids`; otherwise manual `gcloud` | `roles/cloudasset.viewer` lets `project_discovery.py` inspect IAM policies; **`roles/browser` is mandatory** so `projects.list(filter="lifecycleState:ACTIVE")` confirms the project is active (without it, orgless projects are discovered and then silently pruned back out). `roles/recommender.viewer` and `roles/cloudaicompanion.user` enable live `optimize_costs` insights. |
-| **Local Developer User** (ADC / `LOCAL_DEVELOPER_EMAIL`) | Billing Export Project, Org, and any standalone/orgless projects | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` (billing project); `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` (org & projects); plus `roles/browser` (orgless projects) | Manual (`gcloud` script below) | Required to run `make playground` / `make local-backend` and pass user-level IAM scoping checks. |
+| **Local Developer User** (ADC / `LOCAL_DEVELOPER_EMAIL`) | Billing Export Project, Deploy/Quota Projects, Org, and any standalone/orgless projects | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` (billing project); `roles/geminicloudassist.user` (deploy/quota projects for `mcp.tools.call`); `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` (org & projects); plus `roles/browser` (orgless projects) | Manual (`gcloud` script below) | Required to run `make playground` / `make local-backend`, invoke Cloud Assist MCP, and pass user-level IAM scoping checks. |
 | **CI/CD Runner SA** (`smart-gcp-finops-cb@finops-admin-prd.iam.gserviceaccount.com`) | CI/CD & Deploy Projects | `var.cicd_roles` on CI/CD project; `var.cicd_sa_deployment_required_roles` on Staging/Prod | Terraform (`iam.tf` + `variables.tf`) | Builds images, pushes to Artifact Registry, and deploys Agent Runtime and Cloud Run via GitHub OIDC/WIF. |
 
 > [!WARNING]
@@ -530,7 +530,42 @@ gcloud projects add-iam-policy-binding "finops-admin-dev" \
     --role="roles/cloudaicompanion.user"
 ```
 
-### 4. Verification Command
+### 4. External (`@gmail.com`) Users & Custom OAuth for Cloud Run IAP
+
+By default, Cloud Run IAP uses a Google-managed OAuth client restricted to **Internal** (Google Workspace) identities. External `@gmail.com` accounts will receive `"You don't have access"` even when granted `roles/iap.httpsResourceAccessor`.
+
+To allow external `@gmail.com` accounts alongside Workspace users, configure a **custom External OAuth client** once per environment (repeat for `finops-admin-dev` if desired):
+
+1. **Configure Google Auth Platform Audience**:
+   - In Cloud Console, open **Google Auth Platform → Audience** for the target project (e.g. `finops-admin-prd`).
+   - Click **Get started** (or **Make external**), select **External**, and either **Publish app** (no verification required for basic sign-in scopes) or add your allowed emails under **Test users**.
+2. **Create a Custom OAuth 2.0 Web Client**:
+   - Open **Google Auth Platform → Clients → Create client → Web application** (e.g. `FinSavant IAP`).
+   - Leave **"Use this client for an AI-powered agent"** **unchecked** (this client is strictly for human browser sign-in through IAP).
+   - Add this exact **Authorised redirect URI** (replace `<CLIENT_ID>` with the generated Client ID) and click **Save**:
+     ```text
+     https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect
+     ```
+3. **Bind the Custom OAuth Client to Cloud Run IAP** (use a temporary file outside the repo and delete it immediately — never commit the client secret):
+   ```bash
+   cat <<'EOF' > /tmp/iap-oauth.yaml
+   accessSettings:
+     oauthSettings:
+       clientId: YOUR_CLIENT_ID
+       clientSecret: YOUR_CLIENT_SECRET
+   EOF
+   gcloud iap settings set /tmp/iap-oauth.yaml \
+     --project=finops-admin-prd \
+     --resource-type=cloud-run \
+     --region=europe-west1 \
+     --service=smart-gcp-finops
+   rm -f /tmp/iap-oauth.yaml
+   ```
+
+> [!NOTE]
+> **Why this isn't in Terraform**: Google deprecated and retired the programmatic IAP OAuth Admin APIs (`gcloud iap oauth-brands` / `oauth-clients`) in March 2026, so custom OAuth clients are created in Cloud Console and bound once via `gcloud iap settings set`. Keeping `clientSecret` out of Terraform state also avoids persisting secrets in remote state buckets.
+
+### 5. Verification Command
 
 To verify that your local user has the required access to search IAM policies, run:
 
