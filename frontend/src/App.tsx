@@ -846,7 +846,7 @@ export default function App() {
   // Compiled dynamic sample questions using real-time spike telemetry
   const sampleQuestions = useMemo(() => {
     const isSpikeQuestionDisabled = isLoadingDashboard
-    const rawPeakDate = hasSpikes && maxIdx !== -1 ? recentSpikes[maxIdx]?.date : ''
+    const rawPeakDate = hasSpikes && maxIdx !== -1 && maxVal > 0 ? recentSpikes[maxIdx]?.date : ''
     const peakDate = typeof rawPeakDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawPeakDate)
       ? rawPeakDate
       : ''
@@ -865,7 +865,7 @@ export default function App() {
       { label: 'Audit Best Practices', text: 'Assess the alignment of our top cost-driving services against Google Cloud architectural best practices and cost optimization guidelines.' },
       { label: 'Active Recommendations', text: 'Query Gemini Cloud Assist for active cost optimization, rightsizing, CUDs, and resource tuning recommendations for our top cost-driving services and active workloads.' }
     ]
-  }, [recentSpikes, hasSpikes, maxIdx, isLoadingDashboard])
+  }, [recentSpikes, hasSpikes, maxIdx, maxVal, isLoadingDashboard])
 
   // Dynamic date X-axis interval thinner to prevent label crowding
   const dateStep = (() => {

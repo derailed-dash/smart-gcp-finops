@@ -562,8 +562,9 @@ def get_spike_forensics(
             "unit_economics": [],
         }
 
+    _auto_date_sentinels = frozenset({"", "auto", "latest", "unknown", "none", "null"})
     resolved_input_date = date_str.strip() if isinstance(date_str, str) else ""
-    if not resolved_input_date:
+    if resolved_input_date.lower() in _auto_date_sentinels:
         detected_date = _detect_peak_spike_date(
             cost_expr=cost_expr,
             clean_project=clean_project,

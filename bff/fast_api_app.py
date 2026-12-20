@@ -124,6 +124,14 @@ class AppState:
         return cls._remote_engine_lock
 
     @classmethod
+    def reset_remote_agent_engine(cls) -> None:
+        """Clears the cached remote Agent Runtime handle and its lock."""
+        cls.remote_agent_engine = None
+        cls.remote_agent_engine_id = None
+        cls.remote_agent_engine_location = None
+        cls._remote_engine_lock = None
+
+    @classmethod
     async def get_remote_agent_engine(cls, agent_runtime_id: str, location: str) -> Any:
         """Returns a cached remote Agent Runtime handle, initialising it once on demand."""
         if (
@@ -593,17 +601,18 @@ async def chat_stream(request: Request):
                         if is_partial:
                             has_yielded_partial_for_turn = True
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
-                        else:
-                            if not has_yielded_partial_for_turn:
-                                yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
-                            has_yielded_partial_for_turn = False
+                        elif not has_yielded_partial_for_turn:
+                            yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
+            if not is_partial:
+                has_yielded_partial_for_turn = False
 
             # Stream intermediate reasoning/tool status updates
             if hasattr(event, "status") and event.status:
                 yield "data: " + json.dumps({"reasoning": f"{event.status}\n"}) + "\n\n"
 
-            # Stream granular function calls and responses in flight
-            if hasattr(event, "get_function_calls"):
+            # Stream granular function calls and responses in flight (non-partial only to avoid
+            # duplicate tool logs and premature turn resets during progressive SSE streaming).
+            if not is_partial and hasattr(event, "get_function_calls"):
                 try:
                     function_calls = event.get_function_calls()
                     if function_calls:

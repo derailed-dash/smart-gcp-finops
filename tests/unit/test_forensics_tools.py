@@ -579,3 +579,28 @@ def test_get_spike_forensics_auto_detect_handles_empty_bq(mock_context):
     assert res["top_movers"] == []
     assert "No billable spend" in res["note"]
     mock_bq.assert_called_once()
+
+
+@pytest.mark.parametrize("sentinel", ["auto", "AUTO", "latest", "unknown", "none", "null"])
+def test_get_spike_forensics_sentinel_dates_trigger_auto_detection(mock_context, sentinel):
+    """Verify LLM sentinel strings trigger peak-date auto-detection instead of falling back to yesterday."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    executed_sqls: list[str] = []
+
+    def fake_bq(sql, tool_context=None):
+        executed_sqls.append(sql)
+        if "ORDER BY daily_cost DESC" in sql:
+            return [{"usage_date": "2026-11-21", "daily_cost": 10.0}]
+        if "TIMESTAMP_TRUNC(usage_start_time, HOUR)" in sql:
+            return [{"usage_hour": "2026-11-21T10:00:00Z", "hourly_cost": 5.0}]
+        return []
+
+    with patch(
+        "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+        side_effect=fake_bq,
+    ):
+        res = get_spike_forensics(date_str=sentinel, tool_context=mock_context)
+
+    assert res["date"] == "2026-11-21"
+    assert any("ORDER BY daily_cost DESC" in sql for sql in executed_sqls)

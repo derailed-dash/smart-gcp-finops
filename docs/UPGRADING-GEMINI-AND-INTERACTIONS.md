@@ -12,7 +12,8 @@ This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemin
 | `MODEL` | `gemini-3.8-flash` | `gemini-4-neon` | Reasoning / analytical subagents (`billing_explorer`, `infrastructure_auditor`, `root_cause_analyst`) |
 | `FAST_MODEL` | `gemini-3.5-flash-lite` | `gemini-helium` | Coordinator (`root_agent`), `cloud_advisor`, `knowledge_assistant`, and semantic cache lookup |
 | `MODEL_THINKING_LEVEL` | *(implicit default)* | `MEDIUM` | Externalised across `config.py`, `.env`, Terraform, and GitHub Actions |
-| `FAST_MODEL_THINKING_LEVEL` | *(implicit default)* | `LOW` | Externalised across `config.py`, `.env`, Terraform, and GitHub Actions |
+| `FAST_MODEL_THINKING_LEVEL` | *(implicit default)* | `LOW` | Externalised across `config.py`, `.env`, Terraform, and GitHub Actions (`cloud_advisor`, `knowledge_assistant`, semantic cache lookup) |
+| `ROOT_AGENT_THINKING_LEVEL` | *(implicit default)* | `MINIMAL` | Dedicated routing thinking level in `config.py` / `agent.py` so `root_agent` routes fast while reasoning subagents stay `MEDIUM` |
 | `use_interactions_api` | `False` | `True` (hybrid)* | Enabled on `root_agent`, `knowledge_assistant` (`mode="single_turn"`), and `callbacks.py` (`client.interactions.create(..., store=False)`); temporarily `False` on the 4 `mode="task"` subagents due to an upstream `google-adk 2.17.1` bug (see [Gotchas](#gotchas--notes-captured-along-the-way)) |
 | Explicit `ContextCacheConfig` | Enabled on `App(...)` | Removed | `gemini-4-neon` and `gemini-helium` use implicit caching only |
 
