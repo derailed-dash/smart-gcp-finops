@@ -94,14 +94,25 @@ def test_chat_stream_local():
 @patch("vertexai.Client")
 @patch("google.adk.events.event.Event.model_validate")
 def test_chat_stream_remote(mock_model_validate, mock_vertex_client):
-    """Verify that chat stream routes to Agent Runtime when AGENT_RUNTIME_ID is set."""
+    """Verify that chat stream routes to Agent Runtime with SSE streaming when AGENT_RUNTIME_ID is set."""
     from unittest.mock import MagicMock
+
+    from bff.fast_api_app import AppState
+
+    AppState.remote_agent_engine = None
+    AppState.remote_agent_engine_id = None
+    AppState.remote_agent_engine_location = None
+    AppState.remote_sessions.clear()
 
     # Mock Event model validation to return a dummy Event
     mock_event = MagicMock()
     mock_part = MagicMock()
     mock_part.text = "Hello from Remote Agent Runtime!"
+    mock_part.thought = False
     mock_event.content.parts = [mock_part]
+    mock_event.partial = False
+    mock_event.get_function_calls.return_value = []
+    mock_event.get_function_responses.return_value = []
     mock_event.is_final_response.return_value = False
     mock_model_validate.return_value = mock_event
 
@@ -111,8 +122,11 @@ def test_chat_stream_remote(mock_model_validate, mock_vertex_client):
     mock_engine = MagicMock()
     mock_client_instance.agent_engines.get.return_value = mock_engine
 
+    captured_run_configs: list[dict] = []
+
     # Mock async stream query response
     async def mock_async_stream(**kwargs):
+        captured_run_configs.append(kwargs.get("run_config"))
         yield {"content": "dummy"}
 
     async def mock_async_create_session(**kwargs):
@@ -121,20 +135,27 @@ def test_chat_stream_remote(mock_model_validate, mock_vertex_client):
     mock_engine.async_stream_query = mock_async_stream
     mock_engine.async_create_session = mock_async_create_session
 
-    with patch.dict(
-        "os.environ",
-        {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
-        clear=True,
-    ):
-        response = client.post(
-            "/api/chat/stream",
-            json={"message": "hello"},
-            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"},
-        )
-        assert response.status_code == 200
-        content = response.text
-        assert "Routing query to Gemini Enterprise Agent Runtime" in content
-        assert "Hello from Remote Agent Runtime!" in content
+    try:
+        with patch.dict(
+            "os.environ",
+            {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+            clear=True,
+        ):
+            response = client.post(
+                "/api/chat/stream",
+                json={"message": "hello"},
+                headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"},
+            )
+            assert response.status_code == 200
+            content = response.text
+            assert "Routing query to Gemini Enterprise Agent Runtime" in content
+            assert "Hello from Remote Agent Runtime!" in content
+            assert captured_run_configs == [{"streaming_mode": "sse"}]
+    finally:
+        AppState.remote_agent_engine = None
+        AppState.remote_agent_engine_id = None
+        AppState.remote_agent_engine_location = None
+        AppState.remote_sessions.clear()
 
 
 def test_chat_stream_remote_rejects_unauthenticated():
@@ -176,6 +197,9 @@ def test_chat_stream_remote_retry_preserves_security_constraint_and_isolates_ses
 
     limiter.reset()
     AppState.remote_sessions.clear()
+    AppState.remote_agent_engine = None
+    AppState.remote_agent_engine_id = None
+    AppState.remote_agent_engine_location = None
 
     mock_event = MagicMock()
     mock_part = MagicMock()
@@ -245,6 +269,9 @@ def test_chat_stream_remote_retry_preserves_security_constraint_and_isolates_ses
     assert "user-a@example.com" not in AppState.remote_sessions
     assert "user-b@example.com" in AppState.remote_sessions
     assert AppState.remote_sessions["user-b@example.com"].startswith("sess-user-b@example.com-")
+    AppState.remote_agent_engine = None
+    AppState.remote_agent_engine_id = None
+    AppState.remote_agent_engine_location = None
 
 
 def test_get_status_endpoint():
@@ -377,3 +404,136 @@ def test_chat_stream_emits_user_facing_text_on_runner_exception():
     finally:
         if old_runner is not None:
             app.state.runner = old_runner
+
+
+def test_app_state_caches_remote_agent_engine():
+    """Verify AppState.get_remote_agent_engine caches the engine handle across requests."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from bff.fast_api_app import AppState
+
+    AppState.remote_agent_engine = None
+    AppState.remote_agent_engine_id = None
+    AppState.remote_agent_engine_location = None
+
+    mock_client_instance = MagicMock()
+    mock_engine = MagicMock()
+    mock_client_instance.agent_engines.get.return_value = mock_engine
+
+    try:
+        with patch("vertexai.Client", return_value=mock_client_instance) as mock_client:
+            engine1 = asyncio.run(
+                AppState.get_remote_agent_engine(
+                    "projects/123/locations/europe-west1/reasoningEngines/456",
+                    "europe-west1",
+                )
+            )
+            engine2 = asyncio.run(
+                AppState.get_remote_agent_engine(
+                    "projects/123/locations/europe-west1/reasoningEngines/456",
+                    "europe-west1",
+                )
+            )
+
+        assert engine1 is mock_engine
+        assert engine2 is mock_engine
+        mock_client.assert_called_once_with(location="europe-west1")
+        mock_client_instance.agent_engines.get.assert_called_once_with(
+            name="projects/123/locations/europe-west1/reasoningEngines/456"
+        )
+    finally:
+        AppState.remote_agent_engine = None
+        AppState.remote_agent_engine_id = None
+        AppState.remote_agent_engine_location = None
+
+
+@patch("vertexai.Client")
+@patch("google.adk.events.event.Event.model_validate")
+def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn(
+    mock_model_validate, mock_vertex_client
+):
+    """Verify SSE streaming deduplicates the trailing final chunk per turn without swallowing turn 2."""
+    import json
+    from unittest.mock import MagicMock
+
+    from bff.fast_api_app import AppState, limiter
+
+    limiter.reset()
+    AppState.remote_sessions.clear()
+    AppState.remote_agent_engine = None
+    AppState.remote_agent_engine_id = None
+    AppState.remote_agent_engine_location = None
+
+    def _make_text_event(text: str, partial: bool) -> MagicMock:
+        ev = MagicMock()
+        part = MagicMock()
+        part.text = text
+        part.thought = False
+        ev.content.parts = [part]
+        ev.partial = partial
+        ev.status = None
+        ev.get_function_calls.return_value = []
+        ev.get_function_responses.return_value = []
+        return ev
+
+    ev_tool_call = MagicMock()
+    ev_tool_call.content = None
+    ev_tool_call.partial = False
+    ev_tool_call.status = None
+    fc = MagicMock()
+    fc.name = "get_spike_forensics"
+    fc.args = {}
+    fc.id = "fc-1"
+    ev_tool_call.get_function_calls.return_value = [fc]
+    ev_tool_call.get_function_responses.return_value = []
+
+    events_by_payload = {
+        "p1": _make_text_event("Turn 1 ", partial=True),
+        "p2": _make_text_event("delta.", partial=True),
+        "f1": _make_text_event("Turn 1 delta.", partial=False),
+        "tc": ev_tool_call,
+        "f2": _make_text_event("Turn 2 final.", partial=False),
+    }
+    mock_model_validate.side_effect = lambda payload: events_by_payload[payload["id"]]
+
+    mock_client_instance = MagicMock()
+    mock_vertex_client.return_value = mock_client_instance
+    mock_engine = MagicMock()
+    mock_client_instance.agent_engines.get.return_value = mock_engine
+
+    async def mock_async_create_session(**kwargs):
+        return {"id": "sess-sse-1"}
+
+    async def mock_async_stream(**kwargs):
+        assert kwargs.get("run_config") == {"streaming_mode": "sse"}
+        for eid in ("p1", "p2", "f1", "tc", "f2"):
+            yield {"id": eid}
+
+    mock_engine.async_create_session = mock_async_create_session
+    mock_engine.async_stream_query = mock_async_stream
+
+    try:
+        with patch.dict(
+            "os.environ",
+            {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+            clear=True,
+        ):
+            response = client.post(
+                "/api/chat/stream",
+                json={"message": "analyse spike"},
+                headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user@example.com"},
+            )
+            assert response.status_code == 200
+            text_chunks = []
+            for line in response.text.splitlines():
+                if line.startswith("data: "):
+                    payload = json.loads(line[len("data: ") :])
+                    if "text" in payload:
+                        text_chunks.append(payload["text"])
+            assert text_chunks == ["Turn 1 ", "delta.", "Turn 2 final."]
+    finally:
+        AppState.remote_agent_engine = None
+        AppState.remote_agent_engine_id = None
+        AppState.remote_agent_engine_location = None
+        AppState.remote_sessions.clear()

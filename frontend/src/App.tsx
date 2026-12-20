@@ -846,12 +846,19 @@ export default function App() {
   // Compiled dynamic sample questions using real-time spike telemetry
   const sampleQuestions = useMemo(() => {
     const isSpikeQuestionDisabled = isLoadingDashboard
+    const rawPeakDate = hasSpikes && maxIdx !== -1 ? recentSpikes[maxIdx]?.date : ''
+    const peakDate = typeof rawPeakDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawPeakDate)
+      ? rawPeakDate
+      : ''
+    const spikePrompt = peakDate
+      ? `Why did our costs spike on ${peakDate}? Run spend forensics across SKU/hourly deltas and matching telemetry.`
+      : 'Why did our costs spike? Run spend forensics across SKU/hourly deltas and matching telemetry.'
     return [
       { label: 'Scan Zombie Resources', text: 'Run a Cloud Asset Inventory scan across all projects to detect zombie resources, unattached persistent disks, and unused storage.' },
       { label: 'Show Top Cost Drivers', text: 'Query our BigQuery billing export to show top spend drivers and service utilization over the last 30 days.' },
       { 
         label: isLoadingDashboard ? 'Resolving Spikes...' : 'Analyze Cost Spikes', 
-        text: 'Why did our costs spike? Cross-reference billing records with CAI config changes for the peak spike dates.',
+        text: spikePrompt,
         disabled: isSpikeQuestionDisabled
       },
       { label: 'Run Cost Forecast', text: 'Run a 3-month cost forecast and explain any projected anomalies.' },

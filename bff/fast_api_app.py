@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 from collections.abc import AsyncIterator
-from typing import ClassVar
+from typing import Any, ClassVar
 
 # Ensure workspace root and agent/ directory are in sys.path so finops_agent resolves
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -104,6 +104,10 @@ class AppState:
     MAX_REMOTE_SESSIONS: ClassVar[int] = 1000
     remote_sessions: ClassVar[dict[str, str]] = {}
     _remote_session_lock: ClassVar[asyncio.Lock | None] = None
+    remote_agent_engine: ClassVar[Any] = None
+    remote_agent_engine_id: ClassVar[str | None] = None
+    remote_agent_engine_location: ClassVar[str | None] = None
+    _remote_engine_lock: ClassVar[asyncio.Lock | None] = None
 
     @classmethod
     def get_remote_session_lock(cls) -> asyncio.Lock:
@@ -111,6 +115,42 @@ class AppState:
         if cls._remote_session_lock is None:
             cls._remote_session_lock = asyncio.Lock()
         return cls._remote_session_lock
+
+    @classmethod
+    def get_remote_engine_lock(cls) -> asyncio.Lock:
+        """Returns the lazy-initialised event-loop-safe Lock for remote engine initialisation."""
+        if cls._remote_engine_lock is None:
+            cls._remote_engine_lock = asyncio.Lock()
+        return cls._remote_engine_lock
+
+    @classmethod
+    async def get_remote_agent_engine(cls, agent_runtime_id: str, location: str) -> Any:
+        """Returns a cached remote Agent Runtime handle, initialising it once on demand."""
+        if (
+            cls.remote_agent_engine is not None
+            and cls.remote_agent_engine_id == agent_runtime_id
+            and cls.remote_agent_engine_location == location
+        ):
+            return cls.remote_agent_engine
+        async with cls.get_remote_engine_lock():
+            if (
+                cls.remote_agent_engine is not None
+                and cls.remote_agent_engine_id == agent_runtime_id
+                and cls.remote_agent_engine_location == location
+            ):
+                return cls.remote_agent_engine
+
+            def _init_engine() -> Any:
+                import vertexai
+
+                client = vertexai.Client(location=location)
+                return client.agent_engines.get(name=agent_runtime_id)
+
+            engine = await asyncio.to_thread(_init_engine)
+            cls.remote_agent_engine = engine
+            cls.remote_agent_engine_id = agent_runtime_id
+            cls.remote_agent_engine_location = location
+            return engine
 
     @classmethod
     def set_remote_session(cls, user_email: str, session_id: str) -> None:
@@ -336,10 +376,10 @@ async def chat_stream(request: Request):
     """Streams the ADK agent chat responses to the frontend using Server-Sent Events (SSE).
 
     This handler supports two runtime streaming scenarios:
-    1. Standard SSE Streaming: Yields real-time partial text chunks as they are generated.
-    2. Unary Fallback Mode: Used during remote runs to bypass Vertex AI SDK streaming
-       deadlocks. It executes the model in unary mode and yields the final compiled
-       response in a single event.
+    1. Local SSE Streaming: Yields real-time partial text chunks from the local ADK runner.
+    2. Remote SSE Streaming: Queries the remote Agent Runtime with ``streaming_mode: "sse"``
+       and yields partial text chunks as they arrive while deduplicating trailing final chunks
+       per LLM turn.
 
     Includes a 15-second heartbeat to prevent intermediate proxy or Cloud Run timeouts.
     """
@@ -405,15 +445,16 @@ async def chat_stream(request: Request):
 
         async def run_remote_agent():
             try:
-                import vertexai
                 from google.adk.errors.session_not_found_error import (
                     SessionNotFoundError,
                 )
                 from google.adk.events.event import Event
 
                 location = os.environ.get("GOOGLE_CLOUD_REGION", "europe-west1")
-                client = vertexai.Client(location=location)
-                agent_engine = client.agent_engines.get(name=agent_runtime_id)
+                agent_engine = await AppState.get_remote_agent_engine(
+                    agent_runtime_id=agent_runtime_id,
+                    location=location,
+                )
 
                 async with AppState.get_remote_session_lock():
                     remote_session_id = AppState.remote_sessions.get(user_email)
@@ -439,7 +480,7 @@ async def chat_stream(request: Request):
                         message=augmented_message,
                         user_id=user_email,
                         session_id=remote_session_id,
-                        run_config={"streaming_mode": None},
+                        run_config={"streaming_mode": "sse"},
                     ):
                         logger.debug("Received remote event payload: %s", event_dict)
                         event = Event.model_validate(event_dict)
@@ -453,7 +494,7 @@ async def chat_stream(request: Request):
                     async for event_dict in agent_engine.async_stream_query(
                         message=augmented_message,
                         user_id=user_email,
-                        run_config={"streaming_mode": None},
+                        run_config={"streaming_mode": "sse"},
                     ):
                         logger.debug("Received remote event payload (retry): %s", event_dict)
                         event = Event.model_validate(event_dict)
@@ -478,7 +519,7 @@ async def chat_stream(request: Request):
 
         seen_function_calls = set()
         seen_function_responses = set()
-        has_yielded_partial_text = False
+        has_yielded_partial_for_turn = False
         seconds_passed = 0
         while True:
             # Proactively check if client has disconnected (closes tab or refreshes)
@@ -550,10 +591,12 @@ async def chat_stream(request: Request):
                     )
                     if text_chunk:
                         if is_partial:
-                            has_yielded_partial_text = True
+                            has_yielded_partial_for_turn = True
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
-                        elif not has_yielded_partial_text:
-                            yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
+                        else:
+                            if not has_yielded_partial_for_turn:
+                                yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
+                            has_yielded_partial_for_turn = False
 
             # Stream intermediate reasoning/tool status updates
             if hasattr(event, "status") and event.status:
@@ -562,7 +605,10 @@ async def chat_stream(request: Request):
             # Stream granular function calls and responses in flight
             if hasattr(event, "get_function_calls"):
                 try:
-                    for fc in event.get_function_calls():
+                    function_calls = event.get_function_calls()
+                    if function_calls:
+                        has_yielded_partial_for_turn = False
+                    for fc in function_calls:
                         if fc and fc.name:
                             # Build a unique key for deduplication
                             args_str = ""
@@ -588,7 +634,10 @@ async def chat_stream(request: Request):
 
             if hasattr(event, "get_function_responses"):
                 try:
-                    for fr in event.get_function_responses():
+                    function_responses = event.get_function_responses()
+                    if function_responses:
+                        has_yielded_partial_for_turn = False
+                    for fr in function_responses:
                         if fr and fr.name:
                             # Build a unique key for deduplication
                             resp_str = ""
