@@ -279,6 +279,87 @@ def test_get_precomputed_spend_analysis_defaults(mock_bq_client, mock_settings, 
         ALLOWED_PROJECTS_VAR.reset(token)
 
 
+def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
+    mock_bq_client, mock_settings, mock_context
+):
+    """Verify calendar-MTD spend, rolling periodSpend, EOM forecast, ISO dates, and shared anomalies."""
+    import calendar
+    import datetime
+
+    token = ALLOWED_PROJECTS_VAR.set(None)
+    today = datetime.date.today()
+    month_start = today.replace(day=1)
+    prev_month_day = month_start - datetime.timedelta(days=5)
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+
+    daily_rows = [
+        {
+            "usage_date": prev_month_day.isoformat(),
+            "service_description": "Gemini API",
+            "daily_cost": 10.0,
+        },
+        {
+            "usage_date": month_start.isoformat(),
+            "service_description": "Gemini API",
+            "daily_cost": 5.0,
+        },
+    ]
+
+    def query_side_effect(sql):
+        mock_job = MagicMock()
+        if "DATE(usage_start_time)" in sql:
+            mock_job.result.return_value = daily_rows
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_bq_client.query.side_effect = query_side_effect
+    try:
+        res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
+        assert res["mtdSpend"] == 5.0
+        assert res["periodSpend"] == 15.0
+        assert res["forecast"] == round((5.0 / max(today.day, 1)) * days_in_month, 2)
+        assert res["anomaliesCount"] == 0
+        assert [s["date"] for s in res["recentSpikes"]] == [
+            prev_month_day.isoformat(),
+            month_start.isoformat(),
+        ]
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
+
+
+def test_get_precomputed_spend_analysis_includes_low_spend_days_in_anomaly_baseline(
+    mock_bq_client, mock_settings, mock_context
+):
+    """Low-spend days (<= 0.50) must still feed count_statistical_anomalies baseline."""
+    import datetime
+
+    token = ALLOWED_PROJECTS_VAR.set(None)
+    today = datetime.date.today()
+    daily_rows = [
+        {
+            "usage_date": (today - datetime.timedelta(days=5 - idx)).isoformat(),
+            "service_description": "Artifact Registry",
+            "daily_cost": cost,
+        }
+        for idx, cost in enumerate([0.10, 0.12, 0.08, 0.13, 0.07, 2.00])
+    ]
+
+    def query_side_effect(sql):
+        mock_job = MagicMock()
+        if "DATE(usage_start_time)" in sql:
+            mock_job.result.return_value = daily_rows
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_bq_client.query.side_effect = query_side_effect
+    try:
+        res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
+        assert len(res["recentSpikes"]) == 1
+        assert res["anomaliesCount"] == 1
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
 
 
 def test_get_today_top_services_and_usage(mock_bq_client, mock_settings, mock_context):
@@ -286,7 +367,12 @@ def test_get_today_top_services_and_usage(mock_bq_client, mock_settings, mock_co
     token = ALLOWED_PROJECTS_VAR.set(None)
     try:
         mock_bq_client.query.return_value.result.return_value = [
-            {"project_id": "test-project", "tb_billed": 0.5, "estimated_cost_usd": 3.12, "query_count": 5}
+            {
+                "project_id": "test-project",
+                "tb_billed": 0.5,
+                "estimated_cost_usd": 3.12,
+                "query_count": 5,
+            }
         ]
         res = get_today_top_services_and_usage(tool_context=mock_context)
         assert "top_services" in res
@@ -387,5 +473,3 @@ def test_in_memory_bq_cache_evicts_lru_sessions(mock_settings, mock_bq_client):
             assert not any("SELECT 2" in q for q in cached_queries)
     finally:
         tools._IN_MEMORY_BQ_CACHE.clear()
-
-

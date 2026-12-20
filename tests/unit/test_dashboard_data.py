@@ -279,3 +279,25 @@ def test_get_actual_dashboard_metrics_rejects_trailing_newline_project_id(
 
     called_sql = mock_client.query.call_args[0][0]
     assert "project.id IN ('good-proj')" in called_sql
+
+
+def test_count_statistical_anomalies_and_scoped_projects_count():
+    """Verify shared statistical anomaly detector and scopedProjectsCount exposure."""
+    from finops_agent.app_utils.dashboard_data import count_statistical_anomalies
+
+    assert count_statistical_anomalies([1.0, 1.0, 1.0, 10.0]) == 0
+    assert count_statistical_anomalies([2.0, 2.2, 1.8, 2.3, 1.7, 8.0]) == 1
+    assert count_statistical_anomalies([2.0, 2.0, 2.0, 2.0, 2.0, 8.0]) == 1
+
+    with (
+        patch("finops_agent.app_utils.dashboard_data.list_zombie_resources", return_value=[]),
+        patch("finops_agent.app_utils.dashboard_data._get_bq_client") as mock_get_bq_client,
+    ):
+        mock_client = MagicMock()
+        mock_job = MagicMock()
+        mock_job.result.return_value = []
+        mock_client.query.return_value = mock_job
+        mock_get_bq_client.return_value = mock_client
+
+        metrics = get_actual_dashboard_metrics(allowed_projects={"proj-a", "proj-b"})
+        assert metrics["scopedProjectsCount"] == 2

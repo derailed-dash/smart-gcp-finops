@@ -249,13 +249,13 @@ export default function App() {
       const headers = parsedRows[0]
       const body = parsedRows.slice(1)
 
-      let tableHtml = '<div class="table-container" style="overflow-x: auto; margin-top: 12px; margin-bottom: 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;">'
-      tableHtml += '<table style="width: 100%; border-collapse: collapse; font-size: 13px; background: rgba(255,255,255,0.01);">'
+      let tableHtml = '<div class="table-container" style="overflow-x: auto; max-width: 100%; margin-top: 12px; margin-bottom: 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;">'
+      tableHtml += '<table style="width: 100%; border-collapse: collapse; font-size: 12px; background: rgba(255,255,255,0.01);">'
       
       tableHtml += '<thead style="background: rgba(255,255,255,0.03); border-bottom: 1px solid rgba(255,255,255,0.08);">'
       tableHtml += '<tr>'
       headers.forEach(h => {
-        tableHtml += `<th style="padding: 10px 14px; text-align: left; font-weight: 600; color: #FFFFFF; font-family: var(--font-mono);">${h.trim()}</th>`
+        tableHtml += `<th style="padding: 6px 8px; text-align: left; font-weight: 600; color: #FFFFFF; font-family: var(--font-mono); white-space: nowrap;">${h.trim()}</th>`
       })
       tableHtml += '</tr>'
       tableHtml += '</thead>'
@@ -268,7 +268,7 @@ export default function App() {
           const content = cell.trim()
           const isNumeric = content.startsWith('£') || content.startsWith('$') || !isNaN(Number(content.replace(/[£$,%]/g, '')))
           const align = isNumeric ? 'right' : 'left'
-          const style = `padding: 10px 14px; text-align: ${align}; ${isNumeric ? 'font-family: var(--font-mono); font-weight: 500;' : ''}`
+          const style = `padding: 6px 8px; text-align: ${align}; ${isNumeric ? 'font-family: var(--font-mono); font-weight: 500; white-space: nowrap;' : ''}`
           tableHtml += `<td style="${style}">${formatLocalDate(content)}</td>`
         })
         tableHtml += '</tr>'
@@ -762,12 +762,13 @@ export default function App() {
 
   const shouldShowLabel = (i: number) => {
     const len = recentSpikes.length;
-    if (i === 0 || i === len - 1 || i === maxIdx) return true;
-    if (i % dateStep !== 0) return false;
+    if (i === maxIdx) return true;
     const minDistance = Math.max(Math.floor(dateStep * 0.7), 1);
+    if (maxIdx !== -1 && Math.abs(i - maxIdx) <= minDistance) return false;
+    if (i === 0 || i === len - 1) return true;
+    if (i % dateStep !== 0) return false;
     if (i < minDistance) return false;
     if (len - 1 - i < minDistance) return false;
-    if (maxIdx !== -1 && Math.abs(i - maxIdx) < minDistance) return false;
     return true;
   };
 
@@ -1201,8 +1202,27 @@ export default function App() {
               Unified FinOps Telemetry Dashboard
             </span>
           </div>
-          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)', marginLeft: '24px', whiteSpace: 'nowrap' }}>
-            DATASET: standard_export_bq_prd
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '24px', whiteSpace: 'nowrap' }}>
+            {dashboardRenderData?.scopedProjectsCount !== undefined && (
+              <span
+                title="Metrics are scoped strictly to GCP projects accessible to both your IAM identity and the app service account. Orgless or standalone projects require explicit roles/cloudasset.viewer and roles/browser grants on the app service account."
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '10px',
+                  color: 'var(--color-tertiary)',
+                  border: '1px solid rgba(0, 229, 255, 0.28)',
+                  background: 'rgba(0, 229, 255, 0.08)',
+                  borderRadius: '999px',
+                  padding: '2px 8px',
+                  cursor: 'help'
+                }}
+              >
+                SCOPED: {dashboardRenderData.scopedProjectsCount} PROJECTS
+              </span>
+            )}
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
+              DATASET: standard_export_bq_prd
+            </span>
           </div>
         </div>
 

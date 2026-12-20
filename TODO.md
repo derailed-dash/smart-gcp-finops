@@ -87,7 +87,7 @@
 [x] Make tools multi-threaded
 [x] Introduce ADK-based evaluation, including rubric-based tool-use and response quality (`tests/eval/evalsets/finops_scenarios.evalset.json`).
 [x] Introduce 3-tier verification rubric (`docs/RUBRIC.md`).
-[ ] Phase 2: Migrate to Gemini 4 / Helium & Gemini Interactions API (`feat/migrate-gemini-4-interactions`)
+[x] Phase 2: Migrate to Gemini 4 / Helium & Gemini Interactions API (`feat/migrate-gemini-4-interactions`)
   - [x] Create `docs/UPGRADING-GEMINI-AND-INTERACTIONS.md` to track versions, resolver constraints, gotchas, eval deltas, and skill feedback
   - [x] Upgrade SDKs in `pyproject.toml` and `agent/pyproject.toml` (`google-adk[a2a,mcp]>=2.17.1`, `google-genai>=2.34.0,<3.0.0`, `google-cloud-aiplatform>=2.13.0`, `mcp>=2.4.0`), re-lock root `uv.lock` and standalone `agent/uv.lock`
   - [x] Externalise `MODEL_THINKING_LEVEL` (default `MEDIUM`) and `FAST_MODEL_THINKING_LEVEL` (default `LOW`) in `config.py`, `.env` / `.env.enc`, Terraform (`variables.tf`, `github.tf`, `env.tfvars`), and CI/CD workflows
@@ -97,5 +97,5 @@
   - [x] Sweep model defaults & configs to `MODEL=gemini-4-neon` and `FAST_MODEL=gemini-helium` across `config.py`, `.env.enc`, `agent/.env.enc`, `agent/.env.example`, `env.tfvars.enc`, and `deployment/README.md`
   - [x] Extend `docs/RUBRIC.md` (`B9`–`B12`), update unit/integration tests, run 3-tier rubric + `make eval`, and compare against Phase 1 `gemini-3.8-flash` baseline
   - [x] Run `make tf-plan` / `make tf-apply`
-  - [ ] Raise PR and deploy Staging & Production
+  - [x] Raise PR and deploy Staging & Production
 [ ] (Future Phase) Implement Dynamic Server-Side Chart Rendering (PNG) for text-centric channels like Gemini Enterprise

@@ -19,7 +19,9 @@ import re
 import statistics
 import threading
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from google.cloud import bigquery
 
@@ -74,6 +76,22 @@ def classify_project(project_id: str | None) -> str:
         return "prod"
 
 
+def count_statistical_anomalies(daily_totals: Sequence[float]) -> int:
+    """Counts daily totals exceeding the statistical baseline (mean + 1.2 * std_dev)."""
+    if len(daily_totals) < 5:
+        return 0
+    median_val = statistics.median(daily_totals[:-1])
+    baseline_days = [val for val in daily_totals[:-1] if val >= median_val * 0.25]
+    if len(baseline_days) >= 3:
+        mean = statistics.mean(baseline_days)
+        std_dev = statistics.stdev(baseline_days)
+    else:
+        mean = statistics.mean(daily_totals[:-1])
+        std_dev = statistics.stdev(daily_totals[:-1])
+    threshold = mean + 1.2 * std_dev if std_dev > 0 else mean * 1.15
+    return sum(1 for total in daily_totals if total > threshold)
+
+
 def estimate_zombie_cost(zombie: dict, category: str) -> float:
     """Estimates the monthly cost of a zombie resource based on CAI details."""
     if category == "UNATTACHED_DISKS":
@@ -126,8 +144,10 @@ def get_actual_dashboard_metrics(
 
     # 0. Setup access control project filter
     project_filter = ""
+    scoped_projects_count: int | None = None
     if allowed_projects is not None:
         sanitized_projects = sorted(p for p in allowed_projects if re.fullmatch(r"[a-z0-9\-]+", p))
+        scoped_projects_count = len(sanitized_projects)
         if not sanitized_projects:
             project_filter = "AND 1=0"
         else:
@@ -287,7 +307,7 @@ def get_actual_dashboard_metrics(
             sorted_dates = sorted(daily_map.keys())
             for sort_key in sorted_dates:
                 day_costs = daily_map[sort_key]
-                row_dict = {"date": sort_key}
+                row_dict: dict[str, Any] = {"date": sort_key}
 
                 other_sum = 0.0
                 for srv, cost in day_costs.items():
@@ -311,26 +331,8 @@ def get_actual_dashboard_metrics(
             if any("Other" in r for r in recent_spikes):
                 top_services.append("Other")
 
-            daily_totals = []
-            for r in recent_spikes:
-                total = sum(r[k] for k in r if k != "date")
-                daily_totals.append(total)
-
-            if len(daily_totals) >= 5:
-                median_val = statistics.median(daily_totals[:-1])
-                baseline_days = [val for val in daily_totals[:-1] if val >= median_val * 0.25]
-                if len(baseline_days) >= 3:
-                    mean = statistics.mean(baseline_days)
-                    std_dev = statistics.stdev(baseline_days)
-                else:
-                    mean = statistics.mean(daily_totals[:-1])
-                    std_dev = statistics.stdev(daily_totals[:-1])
-
-                threshold = mean + 1.2 * std_dev if std_dev > 0 else mean * 1.15
-
-                for total in daily_totals:
-                    if total > threshold:
-                        anomalies_count += 1
+            daily_totals = [sum(r[k] for k in r if k != "date") for r in recent_spikes]
+            anomalies_count = count_statistical_anomalies(daily_totals)
 
         except Exception as e:
             logger.error(f"Error querying daily costs or detecting anomalies: {e}")
@@ -435,7 +437,7 @@ def get_actual_dashboard_metrics(
             logger.error(f"Error querying explorer data: {e}")
 
     # Construct complete payload
-    return {
+    payload = {
         "currency": currency,
         "mtdSpend": mtd_spend,
         "mtdChange": mtd_change,
@@ -448,3 +450,6 @@ def get_actual_dashboard_metrics(
         "zombies": zombies,
         "explorer": explorer,
     }
+    if scoped_projects_count is not None:
+        payload["scopedProjectsCount"] = scoped_projects_count
+    return payload

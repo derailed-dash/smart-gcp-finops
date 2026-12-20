@@ -52,7 +52,9 @@ _METADATA_CACHE_LOCK = threading.Lock()
 
 def _get_billing_table_ids() -> tuple[str, str]:
     """Returns cached (standard_table_id, resource_table_id) tuple to avoid string format overhead."""
-    cache_key = f"billing_tables_{settings.google_cloud_billing_account}_{settings.billing_export_dataset}"
+    cache_key = (
+        f"billing_tables_{settings.google_cloud_billing_account}_{settings.billing_export_dataset}"
+    )
     with _METADATA_CACHE_LOCK:
         if cache_key in _METADATA_CACHE:
             return _METADATA_CACHE[cache_key]
@@ -80,7 +82,6 @@ def get_cached_user_accessible_projects(user_email: str) -> list[str]:
     with _METADATA_CACHE_LOCK:
         _METADATA_CACHE[cache_key] = (projects, now)
     return projects
-
 
 
 class BigQueryClientManager:
@@ -373,12 +374,21 @@ def get_precomputed_root_cause(date_str: str, tool_context: ToolContext) -> dict
     from finops_agent.client import resource_table_id
 
     target_date_str = date_str
-    if not target_date_str or target_date_str.lower() in ("latest", "auto", "unknown", "today", "none", "null"):
+    if not target_date_str or target_date_str.lower() in (
+        "latest",
+        "auto",
+        "unknown",
+        "today",
+        "none",
+        "null",
+    ):
         session_spikes = get_session_value("recentSpikes", tool_context)
         if session_spikes and isinstance(session_spikes, list) and len(session_spikes) > 0:
             peak_item = max(
                 session_spikes,
-                key=lambda item: sum(v for k, v in item.items() if k != "date" and isinstance(v, (int, float))),
+                key=lambda item: sum(
+                    v for k, v in item.items() if k != "date" and isinstance(v, (int, float))
+                ),
             )
             target_date_str = peak_item.get("date", "")
 
@@ -547,19 +557,21 @@ ORDER BY cost DESC;
     if res2:
         currency = res2[0].get("currency", "GBP")
 
-    # MTD Spend is calculated over the standard 30-day / current month window to keep card metrics consistent regardless of chart history days.
+    # Align calendar-MTD, forecast, and statistical anomaly maths with dashboard_data.py
     import calendar
     import datetime
 
-    today = datetime.date.today()
-    cutoff_30d = (today - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+    from finops_agent.app_utils.dashboard_data import count_statistical_anomalies
 
-    # 30-day MTD spend from daily breakdown
+    today = datetime.date.today()
+    month_start = today.replace(day=1).strftime("%Y-%m-%d")
+
     mtd_spend = sum(
         float(row["daily_cost"])
         for row in res1
-        if row.get("usage_date") and str(row["usage_date"]) >= cutoff_30d
+        if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= month_start
     )
+    period_spend = sum(float(row["daily_cost"]) for row in res1)
 
     prev_spend = sum(float(row["period_cost"]) for row in res2 if not row["is_current_period"])
 
@@ -570,8 +582,7 @@ ORDER BY cost DESC;
 
     days_in_month = calendar.monthrange(today.year, today.month)[1]
     elapsed_days = max(today.day, 1)
-    daily_run_rate = mtd_spend / elapsed_days
-    eom_forecast = mtd_spend + (daily_run_rate * (days_in_month - elapsed_days))
+    eom_forecast = (mtd_spend / elapsed_days) * days_in_month
 
     if days > 30:
         months_count = max(days // 30, 1)
@@ -606,33 +617,30 @@ ORDER BY cost DESC;
         )
     top_drivers.sort(key=lambda x: x["cost"], reverse=True)
 
-    daily_groups = {}
-    services_seen = set()
+    daily_groups: dict[str, dict[str, float]] = {}
+    services_seen: set[str] = set()
     for row in res1:
-        date_str = str(row["usage_date"])
+        date_str = str(row["usage_date"]).split("T")[0]
         svc = row["service_description"]
         cost = float(row["daily_cost"])
 
-        if "-" in date_str:
-            parts = date_str.split("-")
-            date_formatted = f"{parts[1]}/{parts[2]}"
-        else:
-            date_formatted = date_str
-
-        if date_formatted not in daily_groups:
-            daily_groups[date_formatted] = {}
-        daily_groups[date_formatted][svc] = daily_groups[date_formatted].get(svc, 0.0) + cost
+        if date_str not in daily_groups:
+            daily_groups[date_str] = {}
+        daily_groups[date_str][svc] = daily_groups[date_str].get(svc, 0.0) + cost
         services_seen.add(svc)
 
     recent_spikes = []
     for dt, svcs in daily_groups.items():
         total_day_cost = sum(svcs.values())
         if total_day_cost > 0.50:
-            day_dict = {"date": dt}
+            day_dict: dict[str, Any] = {"date": dt}
             for s in services_seen:
                 day_dict[s] = round(svcs.get(s, 0.0), 2)
             recent_spikes.append(day_dict)
     recent_spikes.sort(key=lambda x: x["date"])
+
+    all_daily_totals = [sum(daily_groups[dt].values()) for dt in sorted(daily_groups)]
+    anomalies_count = count_statistical_anomalies(all_daily_totals)
 
     zombie_waste = 0.0
     zombies = []
@@ -653,12 +661,11 @@ ORDER BY cost DESC;
     result = {
         "currency": currency,
         "mtdSpend": round(mtd_spend, 2),
+        "periodSpend": round(period_spend, 2),
         "mtdChange": round(mtd_change, 1),
         "forecast": round(forecast, 2),
         "forecastLabel": forecast_label,
-        "anomaliesCount": len(
-            [s for s in recent_spikes if sum(v for k, v in s.items() if k != "date") > 2.0]
-        ),
+        "anomaliesCount": anomalies_count,
         "zombieWaste": round(zombie_waste, 2),
         "top_drivers": top_drivers,
         "recentSpikes": recent_spikes,
@@ -819,7 +826,11 @@ def get_today_top_services_and_usage(
 
     # 2. Query BigQuery INFORMATION_SCHEMA for today's query spend (fast single BigQuery query)
     location_lower = (settings.google_cloud_billing_location or "us").lower()
-    bq_region = "region-eu" if any(loc in location_lower for loc in ["europe", "eu", "west4"]) else "region-us"
+    bq_region = (
+        "region-eu"
+        if any(loc in location_lower for loc in ["europe", "eu", "west4"])
+        else "region-us"
+    )
 
     bq_sql = f"""
     SELECT
@@ -961,9 +972,7 @@ def get_today_top_services_and_usage(
         if not allowed_projects:
             allowed_projects = ALLOWED_PROJECTS_VAR.get() or []
 
-        target_project_list = (
-            allowed_projects if allowed_projects else [target_proj]
-        )
+        target_project_list = allowed_projects if allowed_projects else [target_proj]
 
         today_iso = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
         probe_filter = (
@@ -1256,5 +1265,3 @@ Shared Blackboard: All agents operate over a shared session state blackboard to 
 """
 
 COMMON_AGENT_HEADER = COMMON_SYSTEM_HEADER + "\n" + BLACKBOARD_KEY_INSTRUCTIONS
-
-
