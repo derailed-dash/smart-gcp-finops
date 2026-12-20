@@ -77,7 +77,7 @@ smart-gcp-finops/
 │   ├── DESIGN.md              # Visual identity, components, and UI design
 │   ├── JOURNEY-RUBRIC-AND-EVALS.md # Journey log and baseline eval scores
 │   ├── PRODUCT.md             # Product requirements, specifications, and success metrics
-│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B14)
+│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B17)
 │   ├── UPGRADING-GEMINI-AND-INTERACTIONS.md # Gemini 4 / Helium & Interactions API upgrade log
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
 │   ├── authentication-and-costs.md # Authentication model (Vertex AI vs API key) and cost drivers

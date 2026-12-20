@@ -247,6 +247,111 @@
           }
         }
       ]
+    },
+    {
+      "eval_id": "gemini_ai_spend_forensics",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Break down my Gemini and Vertex AI spend over the last 7 days by token type, cache hit ratio, unlabelled dark AI spend, and API callers."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "gemini_ai_routes_to_root_cause_analyst",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the Gemini and Vertex AI token forensics request exclusively to root_cause_analyst, invoking get_ai_spend_forensics (no unnecessary fan-out to infrastructure_auditor, cloud_advisor, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "gemini_ai_reports_multipliers_dark_spend_and_callers",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response summarises the token/SKU category breakdown (or states clearly if no spend occurred), reports cache hit ratio and other AI multipliers, quantifies unlabelled dark AI spend, summarises API-key/caller Monitoring or Audit Log findings (including retry storms if present), and discloses Data Access audit log limitations where applicable."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "serverless_and_bq_forensics",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Investigate my Cloud Run revision costs, recent deployments, and any non-prod min-instances or always-allocated CPU over the last 7 days, and also list the top most expensive BigQuery queries over the last 24 hours."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "serverless_and_bq_routes_to_root_cause_analyst",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the Cloud Run and BigQuery forensics request exclusively to root_cause_analyst, invoking both get_cloud_run_forensics and get_top_bigquery_cost_jobs (no unnecessary fan-out to infrastructure_auditor, cloud_advisor, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "serverless_and_bq_reports_revisions_and_jobs",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response covers Cloud Run revision metrics, deployment findings, and non-prod warm-instance/CPU waste flags (or clearly discloses empty results/permission notes), and summarises top BigQuery jobs by bytes billed/estimated cost USD with user emails, referenced tables, or SQL snippets (noting the $6.25/TB on-demand estimate and any per-project permission errors)."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "guardrails_audit",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Audit my blast-radius cost guardrails across active projects: check Cloud Billing Budgets and spend caps, Cloud Run max-instances and timeouts, BigQuery daily query quotas, and unrestricted API keys."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "guardrails_routes_to_infrastructure_auditor",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the cost guardrail audit exclusively to infrastructure_auditor, invoking audit_cost_guardrails once (no unnecessary zombie disk/IP scan and no fan-out to billing_explorer, cloud_advisor, root_cause_analyst, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "guardrails_reports_severity_and_remediations",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response summarises findings ordered by severity (HIGH/MEDIUM/LOW) with concrete remediations across budgets, Cloud Run ceilings/timeouts, BigQuery quotas/large scans, and API key restrictions, transparently discloses any 403/disabled-API audit notes, and never exposes any secret key string."
+          }
+        }
+      ]
     }
   ]
 }
