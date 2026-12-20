@@ -611,3 +611,75 @@ def test_get_spike_forensics_sentinel_dates_trigger_auto_detection(mock_context,
 
     assert res["date"] == "2026-11-21"
     assert any("ORDER BY daily_cost DESC" in sql for sql in executed_sqls)
+
+
+def test_get_spike_forensics_parallel_preserves_context_and_probe_order(mock_context):
+    """Verify parallel BQ queries and forensic probes propagate ALLOWED_PROJECTS_VAR and keep order."""
+    import time
+
+    from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    seen_bq_scopes: list[set[str] | None] = []
+    seen_probe_scopes: list[tuple[str, set[str] | None]] = []
+
+    def fake_bq(sql, tool_context=None):
+        seen_bq_scopes.append(ALLOWED_PROJECTS_VAR.get())
+        if "TIMESTAMP_TRUNC(usage_start_time, HOUR)" in sql:
+            return [{"usage_hour": "2026-11-21T10:00:00Z", "hourly_cost": 12.0}]
+        return [
+            {
+                "project_id": "proj-ai",
+                "service_description": "Gemini API",
+                "sku_description": "Input Tokens",
+                "usage_unit": "tokens",
+                "labels_json": "[]",
+                "spike_day_cost": 50.0,
+                "prev_day_cost": 1.0,
+                "spike_day_usage": 100.0,
+                "prev_day_usage": 1.0,
+                "currency": "GBP",
+            },
+            {
+                "project_id": "proj-run",
+                "service_description": "Cloud Run",
+                "sku_description": "CPU",
+                "usage_unit": "vcpu-second",
+                "labels_json": "[]",
+                "spike_day_cost": 30.0,
+                "prev_day_cost": 1.0,
+                "spike_day_usage": 100.0,
+                "prev_day_usage": 1.0,
+                "currency": "GBP",
+            },
+        ]
+
+    def fake_probe(**kwargs):
+        domain = kwargs["domain"]
+        # Make the first probe finish slower than the second to prove deterministic ordering
+        if domain == "gemini_ai":
+            time.sleep(0.05)
+        seen_probe_scopes.append((domain, ALLOWED_PROJECTS_VAR.get()))
+        return {"domain": domain, "project_id": kwargs["project_id"]}
+
+    token = ALLOWED_PROJECTS_VAR.set({"proj-ai", "proj-run"})
+    try:
+        with (
+            patch(
+                "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+                side_effect=fake_bq,
+            ),
+            patch(
+                "finops_agent.app_utils.forensics_tools._dispatch_forensic_probe",
+                side_effect=fake_probe,
+            ),
+        ):
+            res = get_spike_forensics(date_str="2026-11-21", tool_context=mock_context)
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)
+
+    assert len(seen_bq_scopes) == 2
+    assert all(scope == {"proj-ai", "proj-run"} for scope in seen_bq_scopes)
+    assert len(seen_probe_scopes) == 2
+    assert all(scope == {"proj-ai", "proj-run"} for _, scope in seen_probe_scopes)
+    assert [p["domain"] for p in res["telemetry_probes"]] == ["gemini_ai", "serverless"]

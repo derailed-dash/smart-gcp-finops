@@ -19,6 +19,8 @@ How:
 
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -656,8 +658,21 @@ GROUP BY 1
 ORDER BY 1 ASC;
 """
 
-    sku_rows = execute_cached_bigquery_sql(sql=sku_sql, tool_context=tool_context)
-    hourly_rows = execute_cached_bigquery_sql(sql=hourly_sql, tool_context=tool_context)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        sku_future = executor.submit(
+            copy_context().run,
+            execute_cached_bigquery_sql,
+            sql=sku_sql,
+            tool_context=tool_context,
+        )
+        hourly_future = executor.submit(
+            copy_context().run,
+            execute_cached_bigquery_sql,
+            sql=hourly_sql,
+            tool_context=tool_context,
+        )
+        sku_rows = sku_future.result()
+        hourly_rows = hourly_future.result()
 
     currency = "GBP"
     top_movers: list[dict[str, Any]] = []
@@ -696,7 +711,7 @@ ORDER BY 1 ASC;
     primary_domain = top_movers[0]["domain"] if top_movers else "unknown"
 
     # Dispatch matching forensic probes for up to top 2 unique (domain, project_id, service) movers
-    telemetry_probes: list[dict[str, Any]] = []
+    probe_targets: list[dict[str, Any]] = []
     seen_targets: set[tuple[str, str, str]] = set()
     for mover in top_movers:
         if float(mover["cost_delta"]) <= 0:
@@ -705,20 +720,45 @@ ORDER BY 1 ASC;
         if target_key in seen_targets or mover["project_id"] == "unknown-project":
             continue
         seen_targets.add(target_key)
-        probe = _dispatch_forensic_probe(
-            domain=mover["domain"],
-            project_id=mover["project_id"],
-            service_description=mover["service"],
-            date_formatted=date_formatted,
-            prev_date_formatted=prev_date_formatted,
-            window_start_iso=window_start_iso,
-            window_end_iso=window_end_iso,
-            cost_expr=cost_expr,
-            tool_context=tool_context,
-        )
-        telemetry_probes.append(probe)
-        if len(telemetry_probes) >= 2:
+        probe_targets.append(mover)
+        if len(probe_targets) >= 2:
             break
+
+    telemetry_probes: list[dict[str, Any]] = []
+    if len(probe_targets) == 1:
+        mover = probe_targets[0]
+        telemetry_probes.append(
+            _dispatch_forensic_probe(
+                domain=mover["domain"],
+                project_id=mover["project_id"],
+                service_description=mover["service"],
+                date_formatted=date_formatted,
+                prev_date_formatted=prev_date_formatted,
+                window_start_iso=window_start_iso,
+                window_end_iso=window_end_iso,
+                cost_expr=cost_expr,
+                tool_context=tool_context,
+            )
+        )
+    elif len(probe_targets) > 1:
+        with ThreadPoolExecutor(max_workers=len(probe_targets)) as executor:
+            futures = [
+                executor.submit(
+                    copy_context().run,
+                    _dispatch_forensic_probe,
+                    domain=mover["domain"],
+                    project_id=mover["project_id"],
+                    service_description=mover["service"],
+                    date_formatted=date_formatted,
+                    prev_date_formatted=prev_date_formatted,
+                    window_start_iso=window_start_iso,
+                    window_end_iso=window_end_iso,
+                    cost_expr=cost_expr,
+                    tool_context=tool_context,
+                )
+                for mover in probe_targets
+            ]
+            telemetry_probes = [f.result() for f in futures]
 
     result: dict[str, Any] = {
         "date": date_formatted,
