@@ -23,6 +23,7 @@ import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from google.adk.tools import ToolContext
@@ -463,7 +464,16 @@ ORDER BY GREATEST(cost, prev_cost) DESC
 LIMIT 100;
 """
 
-    rows = execute_cached_bigquery_sql(sql=ai_sql, tool_context=tool_context)
+    bq_ctx: Any = tool_context
+    if not date_str:
+        ttl_bucket = int(now_ts // 120)
+        base_session_id = getattr(getattr(tool_context, "session", None), "id", "default")
+        bq_ctx = SimpleNamespace(
+            state=state,
+            session=SimpleNamespace(id=f"{base_session_id}-t{ttl_bucket}"),
+            user_id=getattr(tool_context, "user_id", None),
+        )
+    rows = execute_cached_bigquery_sql(sql=ai_sql, tool_context=bq_ctx)
     currency = "GBP"
     row_projects: list[str] = []
     for row in rows:
