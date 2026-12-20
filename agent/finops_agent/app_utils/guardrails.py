@@ -153,7 +153,9 @@ def _check_billing_budgets(
             and not b_filter.get("resourceAncestors")
         ):
             account_wide_budget = True
-        else:
+        elif not b_filter.get("services"):
+            # Only treat whole-project budgets (not single-service spend caps) as covering
+            # all services in the project.
             for sp in scoped_projects:
                 num = str(sp).split("/")[-1].strip()
                 if num:
@@ -594,7 +596,7 @@ def audit_cost_guardrails(
             p_findings: list[dict[str, str]] = []
             p_notes: list[str] = []
             thread_ctx = SimpleNamespace(
-                state=dict(thread_state), session=SimpleNamespace(id=session_id)
+                state=dict(thread_state), session=SimpleNamespace(id=session_id), user_id=None
             )
             r_f, r_n = _audit_cloud_run_guardrails_project(creds, proj)
             p_findings.extend(r_f)

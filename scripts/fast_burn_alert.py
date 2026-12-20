@@ -67,6 +67,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Actually POST alerts to --webhook-url (default is safe dry-run).",
     )
+    parser.add_argument(
+        "--alert-on-errors",
+        action="store_true",
+        help="Also POST to --webhook-url when BigQuery permission/query warnings occur with zero alerts.",
+    )
     return parser.parse_args(argv)
 
 
@@ -88,12 +93,14 @@ def main(argv: list[str] | None = None) -> int:
     digest = format_fast_burn_digest(report)
 
     delivery = {"sent": False, "dry_run": True}
+    bq_errors = list((report.get("bigquery_summary") or {}).get("project_errors") or [])
+    should_notify = bool(report["alerts"] or (args.alert_on_errors and bq_errors))
     if args.send and not args.webhook_url:
         print(
             "Warning: --send specified without --webhook-url; skipping webhook delivery.",
             file=sys.stderr,
         )
-    elif report["alerts"] and args.webhook_url:
+    elif should_notify and args.webhook_url:
         delivery = dispatch_webhook_alert(digest, args.webhook_url, dry_run=not args.send)
 
     if args.format == "json":

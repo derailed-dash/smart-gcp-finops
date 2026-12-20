@@ -544,6 +544,11 @@ def test_batch5_review_regressions():
     assert "Audit / Permission Warnings" in err_digest["markdown"]
     assert "bigquery.jobs.listAll" in err_digest["markdown"]
     assert "1 warning(s)" in err_digest["slack_payload"]["text"]
+    assert "###" not in err_digest["slack_payload"]["blocks"][0]["text"]["text"]
+    assert (
+        "*FinSavant Fast-Burn Alert Digest"
+        in err_digest["slack_payload"]["blocks"][0]["text"]["text"]
+    )
 
     # 7. get_top_bigquery_cost_jobs cache expires after 120s TTL bucket flips
     ttl_ctx = _make_tool_context(allowed_projects=["proj-a"])
@@ -580,7 +585,10 @@ def test_batch5_review_regressions():
                 "budgets": [
                     {
                         "displayName": "Gemini Only Budget",
-                        "budgetFilter": {"services": ["services/A1E8-BE35-7EBC"]},
+                        "budgetFilter": {
+                            "projects": ["projects/424242"],
+                            "services": ["services/A1E8-BE35-7EBC"],
+                        },
                         "thresholdRules": [{"thresholdPercent": 0.5}],
                         "notificationsRule": {"pubsubTopic": "projects/p/topics/t"},
                     }

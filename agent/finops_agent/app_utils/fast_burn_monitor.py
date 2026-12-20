@@ -233,15 +233,16 @@ def format_fast_burn_digest(report: dict[str, Any]) -> dict[str, Any]:
         )
 
     if not alerts:
+        summary_line = f"No fast-burn anomalies detected across {len(report.get('target_projects') or [])} project(s)."
         md_lines = [
             f"### {header}",
             "",
-            f"No fast-burn anomalies detected across {len(report.get('target_projects') or [])} project(s).",
+            summary_line,
         ]
         blocks: list[dict[str, Any]] = [
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": "\n".join(md_lines)},
+                "text": {"type": "mrkdwn", "text": f"*{header}*\n{summary_line}"},
             }
         ]
         _append_error_footer(md_lines, blocks)

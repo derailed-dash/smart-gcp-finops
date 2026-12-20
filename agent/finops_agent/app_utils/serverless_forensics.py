@@ -357,10 +357,15 @@ def _audit_cloud_run_configs_project(
                 raw_max = tpl_scaling.get("maxInstanceCount", svc_scaling.get("maxInstanceCount"))
                 max_inst = int(numeric_or_default(raw_max, 0.0)) if raw_max is not None else None
                 containers = template.get("containers", []) or []
+                # In proto3 JSON, false booleans are omitted: when resources.limits is present
+                # and cpuIdle is absent, Cloud Run v2 treats cpuIdle as False (always-allocated CPU).
                 cpu_idle = not any(
                     isinstance(c, dict)
                     and isinstance(c.get("resources"), dict)
-                    and c["resources"].get("cpuIdle") is False
+                    and (
+                        c["resources"].get("cpuIdle") is False
+                        or (bool(c["resources"].get("limits")) and "cpuIdle" not in c["resources"])
+                    )
                     for c in containers
                 )
                 always_allocated_cpu = not cpu_idle
@@ -803,9 +808,9 @@ def get_top_bigquery_cost_jobs(
     thread_session = SimpleNamespace(
         id=f"{getattr(getattr(tool_context, 'session', None), 'id', 'default')}-t{ttl_bucket}"
     )
-    thread_ctx = SimpleNamespace(state=thread_state, session=thread_session)
 
     def query_project(proj: str) -> tuple[list[dict[str, Any]], str | None]:
+        thread_ctx = SimpleNamespace(state=dict(thread_state), session=thread_session, user_id=None)
         sql = f"""
 SELECT
   project_id,

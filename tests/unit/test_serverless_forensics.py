@@ -545,6 +545,33 @@ def test_batch4_review_regressions():
     assert {c["service_name"] for c in res["service_configs"]} == {"svc-1", "svc-2"}
     assert [f["service_name"] for f in res["non_prod_waste_flags"]] == ["svc-2"]
 
+    # Proto3 omitted cpuIdle when resources.limits is present means always-allocated CPU
+    page_proto3 = MagicMock()
+    page_proto3.execute.return_value = {
+        "services": [
+            {
+                "name": "projects/proj-dev/locations/europe-west2/services/svc-omitted-cpu-idle",
+                "template": {
+                    "containers": [{"resources": {"limits": {"cpu": "1", "memory": "512Mi"}}}]
+                },
+            }
+        ]
+    }
+    mock_svcs.list.return_value = page_proto3
+    mock_svcs.list_next.return_value = None
+    with (
+        patch("google.auth.default", return_value=(MagicMock(), "proj-dev")),
+        patch("googleapiclient.discovery.build", return_value=mock_run_api),
+        patch("google.cloud.monitoring_v3.MetricServiceClient"),
+        patch("google.cloud.logging.Client"),
+    ):
+        res_proto3 = investigate_cloud_run_forensics(
+            project_ids=["proj-dev"],
+            start_time="2026-06-19T00:00:00Z",
+            end_time="2026-06-19T23:59:59Z",
+        )
+    assert res_proto3["non_prod_waste_flags"][0]["always_allocated_cpu"] is True
+
 
 def test_root_cause_analyst_registers_batch4_tools():
     from finops_agent.agents.root_cause_analyst_agent import root_cause_analyst
