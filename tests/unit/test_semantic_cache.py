@@ -37,12 +37,14 @@ def _make_ctx(
     mock_user_event = MagicMock(spec=Event)
     mock_user_event.role = "user"
     mock_user_event.content = Content(role="user", parts=[Part(text=user_query)])
+    mock_user_event.get_function_responses.return_value = []
     events.append(mock_user_event)
 
     if model_response is not None:
         mock_model_event = MagicMock(spec=Event)
         mock_model_event.role = "model"
         mock_model_event.content = Content(role="model", parts=[Part(text=model_response)])
+        mock_model_event.get_function_responses.return_value = []
         events.append(mock_model_event)
 
     mock_session = MagicMock()
@@ -297,6 +299,7 @@ async def test_semantic_cache_clears_stale_response_on_next_turn_miss():
     turn2_event = MagicMock(spec=Event)
     turn2_event.role = "user"
     turn2_event.content = Content(role="user", parts=[Part(text="scan zombie disks")])
+    turn2_event.get_function_responses.return_value = []
     turn_ctx.session.events.append(turn2_event)
 
     mock_response = MagicMock()
@@ -336,6 +339,7 @@ async def test_after_agent_save_cache_filters_thought_parts():
     )
     thought_event = MagicMock(spec=Event)
     thought_event.role = "model"
+    thought_event.get_function_responses.return_value = []
     thought_event.content = Content(
         role="model",
         parts=[
@@ -352,3 +356,217 @@ async def test_after_agent_save_cache_filters_thought_parts():
     _, saved_text = _AGENT_QUERY_CACHE[matching_keys[0]]
     assert saved_text == "Your total spend is £100."
     assert "internal thinking" not in saved_text
+
+
+@pytest.mark.asyncio
+async def test_callbacks_handle_real_adk_event_objects():
+    """Verify bypass, cache lookup/save, and tool-counter reset work with real ADK Events."""
+    from finops_agent.callbacks import (
+        before_agent_reset_tool_call_counter,
+        before_model_bypass,
+    )
+
+    # Real ADK Event has no top-level .role attribute; role lives on event.content.role
+    real_user_ev = Event(
+        author="user",
+        content=Content(role="user", parts=[Part(text="why did costs spike?")]),
+    )
+    assert not hasattr(real_user_ev, "role")
+
+    real_consolidated_ev = Event(
+        author="user",
+        content=Content(
+            role="user",
+            parts=[
+                Part(text="why did costs spike?"),
+                Part(
+                    text="\n\n[Context: Subagent 'root_cause_analyst' returned result:\nSpike report body]"
+                ),
+            ],
+        ),
+    )
+    real_model_ev = Event(
+        author="root_agent",
+        content=Content(role="model", parts=[Part(text="Final pass-through report")]),
+    )
+
+    # 1. before_model_bypass Scenario A fires on a real consolidated ADK Event
+    bypass_ctx = MagicMock()
+    bypass_ctx.user_id = "user-a@example.com"
+    bypass_ctx.agent_name = "root_agent"
+    bypass_ctx.state = {"allowed_projects": ["proj-1"], "_turn_tool_call_count": 3}
+    bypass_ctx.session = MagicMock()
+    bypass_ctx.session.events = [real_consolidated_ev]
+
+    resp = await before_model_bypass(bypass_ctx)
+    assert resp is not None
+    assert resp.content.parts[0].text == "Spike report body"
+
+    # 2. before_agent_reset_tool_call_counter does NOT reset on consolidated mid-turn re-entry,
+    #    and DOES reset on a fresh user Event
+    await before_agent_reset_tool_call_counter(bypass_ctx)
+    assert bypass_ctx.state["_turn_tool_call_count"] == 3
+
+    fresh_ctx = MagicMock()
+    fresh_ctx.user_id = "user-a@example.com"
+    fresh_ctx.agent_name = "root_agent"
+    fresh_ctx.state = {"allowed_projects": ["proj-1"], "_turn_tool_call_count": 3}
+    fresh_ctx.session = MagicMock()
+    fresh_ctx.session.events = [real_user_ev]
+    await before_agent_reset_tool_call_counter(fresh_ctx)
+    assert fresh_ctx.state["_turn_tool_call_count"] == 0
+
+    # 3. after_agent_save_cache extracts clean user query (without [Context: Subagent ...])
+    save_ctx = MagicMock()
+    save_ctx.user_id = "user-a@example.com"
+    save_ctx.state = {"allowed_projects": ["proj-1"]}
+    save_ctx.session = MagicMock()
+    save_ctx.session.events = [real_consolidated_ev, real_model_ev]
+    await after_agent_save_cache(save_ctx)
+    assert any(k.endswith("::why did costs spike?") for k in _AGENT_QUERY_CACHE)
+
+    # 4. before_agent_cache_lookup skips mid-turn re-entry and hits on a fresh real user Event
+    mid_turn_ctx = MagicMock()
+    mid_turn_ctx.user_id = "user-a@example.com"
+    mid_turn_ctx.state = {"allowed_projects": ["proj-1"]}
+    mid_turn_ctx.session = MagicMock()
+    mid_turn_ctx.session.events = [real_consolidated_ev]
+    await before_agent_cache_lookup(mid_turn_ctx)
+    assert "cached_agent_response" not in mid_turn_ctx.state
+
+    fresh_lookup_ctx = MagicMock()
+    fresh_lookup_ctx.user_id = "user-a@example.com"
+    fresh_lookup_ctx.state = {"allowed_projects": ["proj-1"]}
+    fresh_lookup_ctx.session = MagicMock()
+    fresh_lookup_ctx.session.events = [real_user_ev]
+    await before_agent_cache_lookup(fresh_lookup_ctx)
+    assert fresh_lookup_ctx.state["cached_agent_response"] == "Final pass-through report"
+
+
+@pytest.mark.asyncio
+async def test_before_agent_clean_history_case1_strips_orphaned_fr_and_dup_context():
+    """Verify CASE 1 removes orphaned function_response events, thought-only model events,
+    and duplicate consolidated subagent context blocks on Turn 2 using real ADK Events."""
+    from finops_agent.callbacks import before_agent_clean_history
+    from google.genai.types import FunctionCall, FunctionResponse
+
+    turn1_user_consolidated = Event(
+        author="user",
+        content=Content(
+            role="user",
+            parts=[
+                Part(text="why did costs spike?"),
+                Part(
+                    text="\n\n[Context: Subagent 'root_cause_analyst' returned result:\nSpike report body]"
+                ),
+            ],
+        ),
+    )
+    turn1_model_fc = Event(
+        author="root_agent",
+        content=Content(
+            role="model",
+            parts=[Part(function_call=FunctionCall(name="root_cause_analyst", args={}))],
+        ),
+    )
+    turn1_orphaned_fr = Event(
+        author="user",
+        content=Content(
+            role="user",
+            parts=[
+                Part(
+                    function_response=FunctionResponse(
+                        name="root_cause_analyst", response={"error": "tool limit"}
+                    )
+                )
+            ],
+        ),
+    )
+    turn1_thought_only = Event(
+        author="root_agent",
+        content=Content(role="model", parts=[Part(text="internal reasoning", thought=True)]),
+    )
+    turn1_model_text = Event(
+        author="root_agent",
+        content=Content(role="model", parts=[Part(text="Spike report body")]),
+    )
+    turn2_user = Event(
+        author="user",
+        content=Content(role="user", parts=[Part(text="what about Cloud Run?")]),
+    )
+
+    # Also verify before_agent_cache_lookup skips when events[-1] is a model event
+    model_tail_ctx = MagicMock()
+    model_tail_ctx.user_id = "user-a@example.com"
+    model_tail_ctx.state = {"allowed_projects": ["proj-1"]}
+    model_tail_ctx.session = MagicMock()
+    model_tail_ctx.session.events = [turn1_user_consolidated, turn1_model_text]
+    _AGENT_QUERY_CACHE["user-a@example.com|proj-1::why did costs spike?"] = (
+        time.time() + 60,
+        "Cached spike report",
+    )
+    await before_agent_cache_lookup(model_tail_ctx)
+    assert "cached_agent_response" not in model_tail_ctx.state
+
+    ctx = MagicMock()
+    ctx.session = MagicMock()
+    ctx.session.id = "sess-1"
+    ctx.session.events = [
+        turn1_user_consolidated,
+        turn1_model_fc,
+        turn1_orphaned_fr,
+        turn1_thought_only,
+        turn1_model_text,
+        turn2_user,
+    ]
+    await before_agent_clean_history(ctx)
+
+    cleaned = ctx.session.events
+    assert len(cleaned) == 3
+    assert cleaned[0] is turn1_user_consolidated
+    assert [p.text for p in cleaned[0].content.parts] == ["why did costs spike?"]
+    assert cleaned[1] is turn1_model_text
+    assert cleaned[2] is turn2_user
+
+    # Consolidated-only user event (empty remaining_parts) must be dropped rather than kept stale
+    ctx_only_consolidated = MagicMock()
+    ctx_only_consolidated.session = MagicMock()
+    ctx_only_consolidated.session.id = "sess-2"
+    only_consolidated = Event(
+        author="user",
+        content=Content(
+            role="user",
+            parts=[
+                Part(text="[Context: Subagent 'root_cause_analyst' returned result:\nOld report]")
+            ],
+        ),
+    )
+    ctx_only_consolidated.session.events = [only_consolidated, turn1_model_text, turn2_user]
+    await before_agent_clean_history(ctx_only_consolidated)
+    assert ctx_only_consolidated.session.events == [turn1_model_text, turn2_user]
+
+
+@pytest.mark.asyncio
+async def test_after_agent_save_cache_stops_at_current_user_turn():
+    """Verify an aborted Turn 2 without a model event never caches Turn 1's answer under Turn 2's prompt."""
+    aborted_ctx = MagicMock()
+    aborted_ctx.user_id = "user-a@example.com"
+    aborted_ctx.state = {"allowed_projects": ["proj-1"]}
+    aborted_ctx.session = MagicMock()
+    aborted_ctx.session.events = [
+        Event(
+            author="user",
+            content=Content(role="user", parts=[Part(text="turn 1 prompt")]),
+        ),
+        Event(
+            author="root_agent",
+            content=Content(role="model", parts=[Part(text="turn 1 answer")]),
+        ),
+        Event(
+            author="user",
+            content=Content(role="user", parts=[Part(text="turn 2 aborted prompt")]),
+        ),
+    ]
+
+    await after_agent_save_cache(aborted_ctx)
+    assert len(_AGENT_QUERY_CACHE) == 0

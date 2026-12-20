@@ -28,7 +28,6 @@ How:
 import json
 import logging
 import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -43,6 +42,7 @@ from finops_agent.app_utils.billing_common import (
     parse_billing_labels,
     resolve_spike_dates,
 )
+from finops_agent.app_utils.credentials import DISCOVERY_BUILD_LOCK
 from finops_agent.app_utils.telemetry_probes import (
     _format_iso_utc,
     _parse_iso_utc,
@@ -69,7 +69,7 @@ BQ_ON_DEMAND_USD_PER_TB = 6.25
 LIVE_JOBS_CACHE_TTL_SECONDS = 120
 _MAX_SQL_SNIPPET_CHARS = 300
 _MAX_RUN_LIST_PAGES = 20
-_DISCOVERY_BUILD_LOCK = threading.Lock()
+_DISCOVERY_BUILD_LOCK = DISCOVERY_BUILD_LOCK
 
 
 def build_google_api_client(service_name: str, version: str, creds: Any) -> Any:

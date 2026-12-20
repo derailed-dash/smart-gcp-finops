@@ -19,7 +19,10 @@ How:
 
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from google.adk.tools import ToolContext
@@ -463,6 +466,23 @@ LIMIT 5;
     return payload
 
 
+def _make_thread_tool_context(
+    tool_context: ToolContext | None,
+    allowed_projects: list[str] | set[str] | None,
+) -> SimpleNamespace | None:
+    """Builds an isolated per-thread tool_context snapshot to prevent concurrent ADK State races."""
+    if tool_context is None:
+        return None
+    thread_state: dict[str, Any] = {}
+    if allowed_projects is not None:
+        thread_state["allowed_projects"] = list(allowed_projects)
+    return SimpleNamespace(
+        state=thread_state,
+        session=getattr(tool_context, "session", None),
+        user_id=None if allowed_projects is not None else getattr(tool_context, "user_id", None),
+    )
+
+
 def _detect_peak_spike_date(
     cost_expr: str,
     clean_project: str | None,
@@ -656,8 +676,21 @@ GROUP BY 1
 ORDER BY 1 ASC;
 """
 
-    sku_rows = execute_cached_bigquery_sql(sql=sku_sql, tool_context=tool_context)
-    hourly_rows = execute_cached_bigquery_sql(sql=hourly_sql, tool_context=tool_context)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        sku_future = executor.submit(
+            copy_context().run,
+            execute_cached_bigquery_sql,
+            sql=sku_sql,
+            tool_context=_make_thread_tool_context(tool_context, allowed_projects),
+        )
+        hourly_future = executor.submit(
+            copy_context().run,
+            execute_cached_bigquery_sql,
+            sql=hourly_sql,
+            tool_context=_make_thread_tool_context(tool_context, allowed_projects),
+        )
+        sku_rows = sku_future.result()
+        hourly_rows = hourly_future.result()
 
     currency = "GBP"
     top_movers: list[dict[str, Any]] = []
@@ -696,7 +729,7 @@ ORDER BY 1 ASC;
     primary_domain = top_movers[0]["domain"] if top_movers else "unknown"
 
     # Dispatch matching forensic probes for up to top 2 unique (domain, project_id, service) movers
-    telemetry_probes: list[dict[str, Any]] = []
+    probe_targets: list[dict[str, Any]] = []
     seen_targets: set[tuple[str, str, str]] = set()
     for mover in top_movers:
         if float(mover["cost_delta"]) <= 0:
@@ -705,20 +738,45 @@ ORDER BY 1 ASC;
         if target_key in seen_targets or mover["project_id"] == "unknown-project":
             continue
         seen_targets.add(target_key)
-        probe = _dispatch_forensic_probe(
-            domain=mover["domain"],
-            project_id=mover["project_id"],
-            service_description=mover["service"],
-            date_formatted=date_formatted,
-            prev_date_formatted=prev_date_formatted,
-            window_start_iso=window_start_iso,
-            window_end_iso=window_end_iso,
-            cost_expr=cost_expr,
-            tool_context=tool_context,
-        )
-        telemetry_probes.append(probe)
-        if len(telemetry_probes) >= 2:
+        probe_targets.append(mover)
+        if len(probe_targets) >= 2:
             break
+
+    telemetry_probes: list[dict[str, Any]] = []
+    if len(probe_targets) == 1:
+        mover = probe_targets[0]
+        telemetry_probes.append(
+            _dispatch_forensic_probe(
+                domain=mover["domain"],
+                project_id=mover["project_id"],
+                service_description=mover["service"],
+                date_formatted=date_formatted,
+                prev_date_formatted=prev_date_formatted,
+                window_start_iso=window_start_iso,
+                window_end_iso=window_end_iso,
+                cost_expr=cost_expr,
+                tool_context=tool_context,
+            )
+        )
+    elif len(probe_targets) > 1:
+        with ThreadPoolExecutor(max_workers=len(probe_targets)) as executor:
+            futures = [
+                executor.submit(
+                    copy_context().run,
+                    _dispatch_forensic_probe,
+                    domain=mover["domain"],
+                    project_id=mover["project_id"],
+                    service_description=mover["service"],
+                    date_formatted=date_formatted,
+                    prev_date_formatted=prev_date_formatted,
+                    window_start_iso=window_start_iso,
+                    window_end_iso=window_end_iso,
+                    cost_expr=cost_expr,
+                    tool_context=_make_thread_tool_context(tool_context, allowed_projects),
+                )
+                for mover in probe_targets
+            ]
+            telemetry_probes = [f.result() for f in futures]
 
     result: dict[str, Any] = {
         "date": date_formatted,

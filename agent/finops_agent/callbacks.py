@@ -51,6 +51,53 @@ def _get_cache_scope(ctx: CallbackContext) -> str | None:
     return f"{user_email}|{projects_key}"
 
 
+def _get_event_role(event: Any) -> str | None:
+    """Returns the conversation role ('user' or 'model') from an ADK Event or mock."""
+    content = getattr(event, "content", None)
+    content_role = getattr(content, "role", None) if content is not None else None
+    if isinstance(content_role, str) and content_role:
+        return content_role
+    direct_role = getattr(event, "role", None)
+    if isinstance(direct_role, str) and direct_role:
+        return direct_role
+    if getattr(event, "author", None) == "user":
+        return "user"
+    return None
+
+
+def _is_consolidated_subagent_part(part: Any) -> bool:
+    """Returns True if a content part holds a CASE 3 consolidated subagent result."""
+    text = getattr(part, "text", None)
+    return (
+        isinstance(text, str) and "[Context: Subagent '" in text and "' returned result:\n" in text
+    )
+
+
+def _has_consolidated_subagent_result(event: Any) -> bool:
+    """Returns True if the event carries consolidated subagent context from CASE 3."""
+    content = getattr(event, "content", None)
+    parts = getattr(content, "parts", None) if content is not None else None
+    if not parts:
+        return False
+    return any(_is_consolidated_subagent_part(part) for part in parts)
+
+
+def _extract_user_query_text(event: Any) -> str:
+    """Joins user prompt text parts while stripping consolidated subagent context blocks."""
+    content = getattr(event, "content", None)
+    parts = getattr(content, "parts", None) if content is not None else None
+    if not parts:
+        return ""
+    return "".join(
+        part.text
+        for part in parts
+        if hasattr(part, "text")
+        and isinstance(part.text, str)
+        and part.text
+        and not _is_consolidated_subagent_part(part)
+    )
+
+
 async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs) -> None:
     """Uses a fast model to verify semantic query equivalence, skipping main agent execution on a match."""
     ctx = callback_context
@@ -66,20 +113,14 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
 
     user_query = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
-        for event in reversed(ctx.session.events):
-            if hasattr(event, "role") and event.role == "user":
-                if (
-                    hasattr(event, "content")
-                    and event.content
-                    and hasattr(event.content, "parts")
-                    and event.content.parts
-                ):
-                    user_query = "".join(
-                        part.text
-                        for part in event.content.parts
-                        if hasattr(part, "text") and part.text
-                    )
-                    break
+        last_ev = ctx.session.events[-1]
+        if (
+            _get_event_role(last_ev) != "user"
+            or _has_function_responses(last_ev)
+            or _has_consolidated_subagent_result(last_ev)
+        ):
+            return
+        user_query = _extract_user_query_text(last_ev).strip()
 
     if not user_query:
         return
@@ -378,7 +419,7 @@ async def before_model_bypass(
         last_ev = ctx.session.events[-1]
 
         # Scenario A: Collect ALL consolidated subagent parts so no json+a2ui block is dropped
-        if getattr(last_ev, "role", None) == "user" and last_ev.content and last_ev.content.parts:
+        if _get_event_role(last_ev) == "user" and last_ev.content and last_ev.content.parts:
             marker = "' returned result:\n"
             consolidated_results: list[str] = []
             for part in last_ev.content.parts:
@@ -465,18 +506,9 @@ async def after_agent_save_cache(
     user_query = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
         for event in reversed(ctx.session.events):
-            if hasattr(event, "role") and event.role == "user":
-                if (
-                    hasattr(event, "content")
-                    and event.content
-                    and hasattr(event.content, "parts")
-                    and event.content.parts
-                ):
-                    user_query = "".join(
-                        part.text
-                        for part in event.content.parts
-                        if hasattr(part, "text") and part.text
-                    )
+            if _get_event_role(event) == "user" and not _has_function_responses(event):
+                user_query = _extract_user_query_text(event)
+                if user_query:
                     break
 
     if not user_query:
@@ -485,7 +517,11 @@ async def after_agent_save_cache(
     final_text = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
         for event in reversed(ctx.session.events):
-            if hasattr(event, "role") and event.role == "model" and event.content:
+            role = _get_event_role(event)
+            if role == "user" and not _has_function_responses(event):
+                # Do not walk past the current turn's user prompt into a prior turn's answer.
+                break
+            if role == "model" and event.content:
                 if hasattr(event.content, "parts") and event.content.parts:
                     final_text = "".join(
                         part.text
@@ -518,7 +554,11 @@ async def before_agent_reset_tool_call_counter(callback_context: CallbackContext
     )
     if events:
         last_event = events[-1]
-        if getattr(last_event, "role", None) != "user" or _has_function_responses(last_event):
+        if (
+            _get_event_role(last_event) != "user"
+            or _has_function_responses(last_event)
+            or _has_consolidated_subagent_result(last_event)
+        ):
             return
     callback_context.state["_turn_tool_call_count"] = 0
 
@@ -615,7 +655,11 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
     last_event = events[-1]
 
     # CASE 1: Start of a new user turn (exclude role="user" tool/subagent response events)
-    if getattr(last_event, "role", None) == "user" and not _has_function_responses(last_event):
+    if (
+        _get_event_role(last_event) == "user"
+        and not _has_function_responses(last_event)
+        and not _has_consolidated_subagent_result(last_event)
+    ):
         cleaned_events = []
         for i, ev in enumerate(events):
             # Always keep the last event (new user prompt)
@@ -623,8 +667,15 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 cleaned_events.append(ev)
                 continue
 
-            role = getattr(ev, "role", None)
-            if role == "user":
+            role = _get_event_role(ev)
+            if role == "user" and not _has_function_responses(ev):
+                if ev.content and ev.content.parts and _has_consolidated_subagent_result(ev):
+                    remaining_parts = [
+                        p for p in ev.content.parts if not _is_consolidated_subagent_part(p)
+                    ]
+                    if not remaining_parts:
+                        continue
+                    ev.content.parts = remaining_parts
                 cleaned_events.append(ev)
             elif role == "model":
                 # Keep model responses only if they don't contain function calls
@@ -632,7 +683,10 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 if hasattr(ev, "get_function_calls") and ev.get_function_calls():
                     has_fc = True
                 if not has_fc and ev.content and ev.content.parts:
-                    if any(getattr(p, "text", None) for p in ev.content.parts):
+                    if any(
+                        getattr(p, "text", None) and getattr(p, "thought", False) is not True
+                        for p in ev.content.parts
+                    ):
                         cleaned_events.append(ev)
 
         logger.debug(
