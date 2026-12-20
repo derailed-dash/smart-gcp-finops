@@ -621,10 +621,13 @@ def test_get_spike_forensics_parallel_preserves_context_and_probe_order(mock_con
     from finops_agent.app_utils.forensics_tools import get_spike_forensics
 
     seen_bq_scopes: list[set[str] | None] = []
+    seen_bq_states: list[object] = []
     seen_probe_scopes: list[tuple[str, set[str] | None]] = []
+    seen_probe_states: list[object] = []
 
     def fake_bq(sql, tool_context=None):
         seen_bq_scopes.append(ALLOWED_PROJECTS_VAR.get())
+        seen_bq_states.append(tool_context.state)
         if "TIMESTAMP_TRUNC(usage_start_time, HOUR)" in sql:
             return [{"usage_hour": "2026-11-21T10:00:00Z", "hourly_cost": 12.0}]
         return [
@@ -660,6 +663,7 @@ def test_get_spike_forensics_parallel_preserves_context_and_probe_order(mock_con
         if domain == "gemini_ai":
             time.sleep(0.05)
         seen_probe_scopes.append((domain, ALLOWED_PROJECTS_VAR.get()))
+        seen_probe_states.append(kwargs["tool_context"].state)
         return {"domain": domain, "project_id": kwargs["project_id"]}
 
     token = ALLOWED_PROJECTS_VAR.set({"proj-ai", "proj-run"})
@@ -680,6 +684,10 @@ def test_get_spike_forensics_parallel_preserves_context_and_probe_order(mock_con
 
     assert len(seen_bq_scopes) == 2
     assert all(scope == {"proj-ai", "proj-run"} for scope in seen_bq_scopes)
+    assert all(st is not mock_context.state for st in seen_bq_states)
+    assert seen_bq_states[0] is not seen_bq_states[1]
     assert len(seen_probe_scopes) == 2
     assert all(scope == {"proj-ai", "proj-run"} for _, scope in seen_probe_scopes)
+    assert all(st is not mock_context.state for st in seen_probe_states)
+    assert seen_probe_states[0] is not seen_probe_states[1]
     assert [p["domain"] for p in res["telemetry_probes"]] == ["gemini_ai", "serverless"]

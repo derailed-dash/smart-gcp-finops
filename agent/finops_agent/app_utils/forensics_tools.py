@@ -22,6 +22,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from google.adk.tools import ToolContext
@@ -465,6 +466,23 @@ LIMIT 5;
     return payload
 
 
+def _make_thread_tool_context(
+    tool_context: ToolContext,
+    allowed_projects: set[str] | None,
+) -> SimpleNamespace | None:
+    """Builds an isolated per-thread tool_context snapshot to prevent concurrent ADK State races."""
+    if tool_context is None:
+        return None
+    thread_state: dict[str, Any] = {}
+    if allowed_projects is not None:
+        thread_state["allowed_projects"] = list(allowed_projects)
+    return SimpleNamespace(
+        state=thread_state,
+        session=getattr(tool_context, "session", None),
+        user_id=None if allowed_projects is not None else getattr(tool_context, "user_id", None),
+    )
+
+
 def _detect_peak_spike_date(
     cost_expr: str,
     clean_project: str | None,
@@ -663,13 +681,13 @@ ORDER BY 1 ASC;
             copy_context().run,
             execute_cached_bigquery_sql,
             sql=sku_sql,
-            tool_context=tool_context,
+            tool_context=_make_thread_tool_context(tool_context, allowed_projects),
         )
         hourly_future = executor.submit(
             copy_context().run,
             execute_cached_bigquery_sql,
             sql=hourly_sql,
-            tool_context=tool_context,
+            tool_context=_make_thread_tool_context(tool_context, allowed_projects),
         )
         sku_rows = sku_future.result()
         hourly_rows = hourly_future.result()
@@ -754,7 +772,7 @@ ORDER BY 1 ASC;
                     window_start_iso=window_start_iso,
                     window_end_iso=window_end_iso,
                     cost_expr=cost_expr,
-                    tool_context=tool_context,
+                    tool_context=_make_thread_tool_context(tool_context, allowed_projects),
                 )
                 for mover in probe_targets
             ]

@@ -112,7 +112,11 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
     user_query = ""
     if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
         last_ev = ctx.session.events[-1]
-        if _has_function_responses(last_ev) or _has_consolidated_subagent_result(last_ev):
+        if (
+            _get_event_role(last_ev) != "user"
+            or _has_function_responses(last_ev)
+            or _has_consolidated_subagent_result(last_ev)
+        ):
             return
         for event in reversed(ctx.session.events):
             if _get_event_role(event) == "user" and not _has_function_responses(event):
@@ -662,7 +666,18 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 continue
 
             role = _get_event_role(ev)
-            if role == "user":
+            if role == "user" and not _has_function_responses(ev):
+                if ev.content and ev.content.parts and _has_consolidated_subagent_result(ev):
+                    remaining_parts = [
+                        p
+                        for p in ev.content.parts
+                        if not (
+                            isinstance(getattr(p, "text", None), str)
+                            and p.text.lstrip().startswith("[Context: Subagent '")
+                        )
+                    ]
+                    if remaining_parts:
+                        ev.content.parts = remaining_parts
                 cleaned_events.append(ev)
             elif role == "model":
                 # Keep model responses only if they don't contain function calls
@@ -670,7 +685,10 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 if hasattr(ev, "get_function_calls") and ev.get_function_calls():
                     has_fc = True
                 if not has_fc and ev.content and ev.content.parts:
-                    if any(getattr(p, "text", None) for p in ev.content.parts):
+                    if any(
+                        getattr(p, "text", None) and getattr(p, "thought", False) is not True
+                        for p in ev.content.parts
+                    ):
                         cleaned_events.append(ev)
 
         logger.debug(
