@@ -490,3 +490,124 @@ def test_review_regressions_h1_h3_m1_m2_l4(mock_context):
     assert len(res["telemetry_probes"]) == 2
     assert res["telemetry_probes"][0]["error_count"] == 12
     assert any("5xx error spike" in d for d in res["telemetry_probes"][0]["anomaly_details"])
+
+
+def test_get_spike_forensics_auto_detects_peak_date(mock_context):
+    """Verify get_spike_forensics(date_str=None) auto-detects the peak date in a single query."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    executed_sqls: list[str] = []
+
+    def fake_bq(sql, tool_context=None):
+        executed_sqls.append(sql)
+        if "ORDER BY daily_cost DESC" in sql:
+            return [{"usage_date": "2026-11-21", "daily_cost": 14.2}]
+        if "TIMESTAMP_TRUNC(usage_start_time, HOUR)" in sql:
+            return [{"usage_hour": "2026-11-21T10:00:00Z", "hourly_cost": 8.0}]
+        return [
+            {
+                "project_id": "proj-ai",
+                "service_description": "Gemini API",
+                "sku_description": "Input Tokens",
+                "usage_unit": "tokens",
+                "labels_json": "[]",
+                "spike_day_cost": 14.2,
+                "prev_day_cost": 1.0,
+                "spike_day_usage": 1000.0,
+                "prev_day_usage": 50.0,
+                "currency": "GBP",
+            }
+        ]
+
+    with (
+        patch(
+            "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+            side_effect=fake_bq,
+        ),
+        patch(
+            "finops_agent.app_utils.forensics_tools.query_service_monitoring_window",
+            return_value=[],
+        ),
+        patch(
+            "finops_agent.app_utils.forensics_tools.query_service_audit_logs_window",
+            return_value={
+                "log_filter": "",
+                "findings": [],
+                "error_count": 0,
+                "anomaly_details": [],
+                "raw_entries_seen": 0,
+                "logging_failed": False,
+                "failed_projects": [],
+            },
+        ),
+    ):
+        res = get_spike_forensics(date_str=None, tool_context=mock_context)
+
+    assert res["date"] == "2026-11-21"
+    assert res["previous_date"] == "2026-11-20"
+    assert res["primary_domain"] == "gemini_ai"
+    assert any("ORDER BY daily_cost DESC" in sql for sql in executed_sqls)
+
+
+def test_get_spike_forensics_auto_detect_fails_closed_before_bq():
+    """Verify omitted date_str fails closed when allowed_projects is empty without running BQ."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    empty_ctx = MagicMock()
+    empty_ctx.state = {"allowed_projects": []}
+    empty_ctx.user_id = "unscoped@example.com"
+
+    with patch("finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql") as mock_bq:
+        res = get_spike_forensics(date_str=None, tool_context=empty_ctx)
+        res_sentinel = get_spike_forensics(date_str="auto", tool_context=empty_ctx)
+
+    assert res["primary_domain"] == "none"
+    assert res["data_access_logs_status"] == "no_permitted_projects"
+    assert res["date"] == ""
+    assert res["previous_date"] == ""
+    assert res_sentinel["primary_domain"] == "none"
+    assert res_sentinel["data_access_logs_status"] == "no_permitted_projects"
+    assert res_sentinel["date"] == ""
+    assert res_sentinel["previous_date"] == ""
+    mock_bq.assert_not_called()
+
+
+def test_get_spike_forensics_auto_detect_handles_empty_bq(mock_context):
+    """Verify omitted date_str returns a clean empty payload when no spend exists."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    with patch(
+        "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+        return_value=[],
+    ) as mock_bq:
+        res = get_spike_forensics(date_str=None, tool_context=mock_context)
+
+    assert res["primary_domain"] == "none"
+    assert res["top_movers"] == []
+    assert "No billable spend" in res["note"]
+    mock_bq.assert_called_once()
+
+
+@pytest.mark.parametrize("sentinel", ["auto", "AUTO", "latest", "unknown", "none", "null"])
+def test_get_spike_forensics_sentinel_dates_trigger_auto_detection(mock_context, sentinel):
+    """Verify LLM sentinel strings trigger peak-date auto-detection instead of falling back to yesterday."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    executed_sqls: list[str] = []
+
+    def fake_bq(sql, tool_context=None):
+        executed_sqls.append(sql)
+        if "ORDER BY daily_cost DESC" in sql:
+            return [{"usage_date": "2026-11-21", "daily_cost": 10.0}]
+        if "TIMESTAMP_TRUNC(usage_start_time, HOUR)" in sql:
+            return [{"usage_hour": "2026-11-21T10:00:00Z", "hourly_cost": 5.0}]
+        return []
+
+    with patch(
+        "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+        side_effect=fake_bq,
+    ):
+        res = get_spike_forensics(date_str=sentinel, tool_context=mock_context)
+
+    assert res["date"] == "2026-11-21"
+    assert any("ORDER BY daily_cost DESC" in sql for sql in executed_sqls)

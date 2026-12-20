@@ -60,6 +60,8 @@ from finops_agent.config import settings
 
 logger = logging.getLogger(__name__)
 
+_AUTO_DATE_SENTINELS = frozenset({"", "auto", "latest", "unknown", "none", "null"})
+
 __all__ = [
     "_sanitise_service_ids",
     "build_data_access_disclosure",
@@ -461,8 +463,48 @@ LIMIT 5;
     return payload
 
 
+def _detect_peak_spike_date(
+    cost_expr: str,
+    clean_project: str | None,
+    clean_service: str | None,
+    tool_context: ToolContext = None,
+) -> str | None:
+    """Finds the single highest-spend UTC date over the last 30 days."""
+    from finops_agent.client import standard_table_id
+
+    extra_filters: list[str] = []
+    if clean_project:
+        extra_filters.append(f"AND project.id = '{clean_project}'")
+    if clean_service:
+        extra_filters.append(f"AND LOWER(service.description) LIKE '%{clean_service.lower()}%'")
+    extra_filter_sql = "\n  ".join(extra_filters)
+
+    peak_sql = f"""
+SELECT
+  FORMAT_DATE('%Y-%m-%d', DATE(usage_start_time)) AS usage_date,
+  SUM({cost_expr}) AS daily_cost
+FROM `{standard_table_id}`
+WHERE export_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 32 DAY)
+  AND usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
+  AND {NON_USAGE_COST_TYPE_FILTER}
+  {extra_filter_sql}
+GROUP BY 1
+HAVING daily_cost > 0
+ORDER BY daily_cost DESC
+LIMIT 1;
+"""
+    rows = execute_cached_bigquery_sql(sql=peak_sql, tool_context=tool_context)
+    if not rows:
+        return None
+    raw_date = rows[0].get("usage_date")
+    if not raw_date:
+        return None
+    date_str = str(raw_date).strip()
+    return date_str if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str) else None
+
+
 def get_spike_forensics(
-    date_str: str,
+    date_str: str | None = None,
     project_id: str | None = None,
     service: str | None = None,
     cost_basis: str = "gross",
@@ -470,15 +512,17 @@ def get_spike_forensics(
 ) -> dict[str, Any]:
     """Runs deterministic SKU, unit, label, and hourly spend forensics for a spike date.
 
-    Automatically classifies the top cost-moving domain (Gemini/AI, Serverless, BigQuery,
-    External APIs, or Persistent Infra) and dispatches the matching historical telemetry
-    probe over the peak-hour UTC window rather than defaulting blindly to CAI history.
+    When ``date_str`` is omitted or blank, auto-detects the single highest-spend date over
+    the last 30 days in a single lightweight BigQuery query (after enforcing
+    ``allowed_projects`` scoping). Automatically classifies the top cost-moving domain
+    (Gemini/AI, Serverless, BigQuery, External APIs, or Persistent Infra) and dispatches
+    the matching historical telemetry probe over the peak-hour UTC window rather than
+    defaulting blindly to CAI history.
     """
     from unittest.mock import MagicMock
 
     from finops_agent.client import standard_table_id
 
-    date_formatted, prev_date_formatted = _resolve_spike_dates(date_str, tool_context)
     basis = normalise_cost_basis(cost_basis)
     cost_expr = get_cost_sql_expr(basis)
 
@@ -488,7 +532,7 @@ def get_spike_forensics(
         if not re.fullmatch(r"[a-z0-9\-]+", candidate):
             return {
                 "error": f"Invalid project_id '{project_id}'. Must contain only lowercase letters, digits, and hyphens.",
-                "date": date_formatted,
+                "date": date_str or "",
             }
         clean_project = candidate
 
@@ -496,11 +540,20 @@ def get_spike_forensics(
     if service:
         clean_service = re.sub(r"[^a-zA-Z0-9 _/\-\.]", "", service).strip() or None
 
-    # Fail closed before reading session blackboard cache (B2)
+    resolved_input_date = date_str.strip() if isinstance(date_str, str) else ""
+    is_auto_date = resolved_input_date.lower() in _AUTO_DATE_SENTINELS
+
+    # Fail closed before peak-date auto-detection or session blackboard cache reads (B2)
     allowed_projects = _resolve_allowed_projects(tool_context)
     if allowed_projects is not None and (
         len(allowed_projects) == 0 or (clean_project and clean_project not in allowed_projects)
     ):
+        if not is_auto_date:
+            date_formatted, prev_date_formatted = _resolve_spike_dates(
+                resolved_input_date, tool_context
+            )
+        else:
+            date_formatted, prev_date_formatted = "", ""
         return {
             "date": date_formatted,
             "previous_date": prev_date_formatted,
@@ -515,6 +568,32 @@ def get_spike_forensics(
             "telemetry_probes": [],
             "unit_economics": [],
         }
+
+    if is_auto_date:
+        detected_date = _detect_peak_spike_date(
+            cost_expr=cost_expr,
+            clean_project=clean_project,
+            clean_service=clean_service,
+            tool_context=tool_context,
+        )
+        if not detected_date:
+            return {
+                "date": "",
+                "previous_date": "",
+                "currency": "GBP",
+                "cost_basis": basis,
+                "project_filter": clean_project,
+                "service_filter": clean_service,
+                "primary_domain": "none",
+                "note": "No billable spend found in the last 30 days to identify a peak spike date.",
+                "top_movers": [],
+                "hourly_timeline": [],
+                "telemetry_probes": [],
+                "unit_economics": [],
+            }
+        resolved_input_date = detected_date
+
+    date_formatted, prev_date_formatted = _resolve_spike_dates(resolved_input_date, tool_context)
 
     state = getattr(tool_context, "state", None)
     cache_key = (

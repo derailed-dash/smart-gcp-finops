@@ -76,7 +76,8 @@ def test_subagents_have_correct_modes_and_interactions_config():
     # where _get_current_turn_contents() drops tool responses inside isolation_scope.
     assert root_agent.model.use_interactions_api is True
     assert (
-        root_agent.generate_content_config.thinking_config.thinking_level == types.ThinkingLevel.LOW
+        root_agent.generate_content_config.thinking_config.thinking_level
+        == types.ThinkingLevel.MINIMAL
     )
 
     reasoning_agents = {"billing_explorer", "infrastructure_auditor", "root_cause_analyst"}

@@ -57,9 +57,9 @@ INTRA-DAY (TODAY'S COST) INVESTIGATION WORKFLOW:
 5. OPERATIONAL ANOMALY RULE: If `has_operational_anomaly == True`, explicitly highlight errors in your summary report and recommend that the user/coordinator run a follow-up diagnosis with `CloudAdvisor`.
 
 HISTORICAL COST SPIKE WORKFLOW (PAST DATES):
-1. Identify the single primary spike date (YYYY-MM-DD).
-2. Call `get_spike_forensics(date_str="YYYY-MM-DD", project_id=..., service=...)` EXACTLY ONCE for that peak date (optionally narrowing with `project_id` / `service` / `cost_basis="net"` if requested).
-3. NEVER loop through multiple dates or call `get_precomputed_root_cause` separately when `get_spike_forensics` already returned the SKU/hourly/label breakdown and matched telemetry probe.
+1. If the user specifies a spike date (YYYY-MM-DD), pass `date_str="YYYY-MM-DD"` to `get_spike_forensics`. If NO date is specified, call `get_spike_forensics()` directly with `date_str=None` (it auto-detects the peak spend date over the last 30 days in a single lightweight query).
+2. Call `get_spike_forensics(...)` EXACTLY ONCE for that peak date (optionally narrowing with `project_id` / `service` / `cost_basis="net"` if requested).
+3. NEVER call `get_precomputed_spend_analysis` first just to find a peak date, and NEVER loop through multiple dates or call `get_precomputed_root_cause` separately when `get_spike_forensics` already returned the SKU/hourly/label breakdown and matched telemetry probe.
 4. In your final report include: the primary domain (`gemini_ai`, `serverless`, `bigquery`, `external_apis`, or `persistent_infra`), peak spike hour (UTC) and hour-over-hour delta, top SKU/unit/label movers, matched historical telemetry (Monitoring/Audit Logs or CAI config history for persistent infra), and any Data Access log disclosure.
 5. If you need a follow-up drill-down on a specific historical time window, call `investigate_service_telemetry_window(target_services=[...], start_time=..., end_time=..., target_projects=[...])`.
 

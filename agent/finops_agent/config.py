@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     fast_model: str = "gemini-helium"
     model_thinking_level: str = "MEDIUM"
     fast_model_thinking_level: str = "LOW"
+    root_agent_thinking_level: str = "MINIMAL"
     max_tool_calls_per_turn: int = 25
     local_developer_email: str = "local-dev@example.com"
     playground_service_identity: str = "vais-query-reasoning-engine"  # Identity used by the GCP Console Playground to query reasoning engines; used to apply restricted project scoping defensively

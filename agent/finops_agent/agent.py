@@ -92,7 +92,8 @@ root_agent = Agent(
         use_interactions_api=True,
     ),
     generate_content_config=build_thinking_generate_content_config(
-        settings.fast_model_thinking_level
+        settings.root_agent_thinking_level,
+        default=types.ThinkingLevel.MINIMAL,
     ),
     instruction=AGENT_INSTRUCTION,
     tools=[],
