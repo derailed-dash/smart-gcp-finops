@@ -21,6 +21,7 @@ How:
 
 import logging
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -377,6 +378,7 @@ def get_ai_spend_forensics(
             "data_access_disclosure": "No permitted target projects resolved for AI spend forensics.",
         }
 
+    now_ts = time.time()
     state = getattr(tool_context, "state", None)
     cache_key = (
         f"ai_spend_forensics_{lookback}d_{date_str or 'window'}_{clean_project or 'all'}_{basis}"
@@ -384,8 +386,15 @@ def get_ai_spend_forensics(
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
-            logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
-            return cached
+            if date_str:
+                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
+                return cached
+            if (
+                isinstance(cached.get("payload"), dict)
+                and now_ts - float(cached.get("cached_at", 0.0)) < 120.0
+            ):
+                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
+                return cached["payload"]
 
     now = datetime.now(UTC)
     telemetry_window_capped_days: int | None = None
@@ -528,7 +537,7 @@ LIMIT 100;
         result["telemetry_window_capped_days"] = telemetry_window_capped_days
 
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result
+        state[cache_key] = result if date_str else {"cached_at": now_ts, "payload": result}
         logger.info(f"[BLACKBOARD WRITE] Saved '{cache_key}' to session state.")
 
     return result

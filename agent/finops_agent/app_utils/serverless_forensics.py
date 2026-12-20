@@ -337,6 +337,7 @@ def _audit_cloud_run_configs_project(
         services_resource = run_api.projects().locations().services()
         req = services_resource.list(parent=f"projects/{proj}/locations/-")
         pages_read = 0
+        resp: dict[str, Any] = {}
         while req is not None and pages_read < _MAX_RUN_LIST_PAGES:
             resp = req.execute() or {}
             pages_read += 1
@@ -403,7 +404,7 @@ def _audit_cloud_run_configs_project(
             if not resp.get("nextPageToken"):
                 break
             req = services_resource.list_next(previous_request=req, previous_response=resp)
-        if pages_read >= _MAX_RUN_LIST_PAGES:
+        if pages_read >= _MAX_RUN_LIST_PAGES and resp.get("nextPageToken"):
             notes.append(
                 f"{proj}: Cloud Run Admin v2 service list truncated at {_MAX_RUN_LIST_PAGES} pages."
             )
@@ -615,6 +616,7 @@ def get_cloud_run_forensics(
             }
         clean_service = svc_cand
 
+    now_ts = time.time()
     state = getattr(tool_context, "state", None)
     cache_key = (
         f"cloud_run_forensics_{lookback}d_{date_str or 'window'}_"
@@ -623,8 +625,15 @@ def get_cloud_run_forensics(
     if state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
-            logger.info("[BLACKBOARD HIT] Reusing cached Cloud Run forensics '%s'.", cache_key)
-            return cached
+            if date_str:
+                logger.info("[BLACKBOARD HIT] Reusing cached Cloud Run forensics '%s'.", cache_key)
+                return cached
+            if (
+                isinstance(cached.get("payload"), dict)
+                and now_ts - float(cached.get("cached_at", 0.0)) < LIVE_JOBS_CACHE_TTL_SECONDS
+            ):
+                logger.info("[BLACKBOARD HIT] Reusing cached Cloud Run forensics '%s'.", cache_key)
+                return cached["payload"]
 
     now = datetime.now(UTC)
     telemetry_window_capped_days: int | None = None
@@ -678,7 +687,7 @@ def get_cloud_run_forensics(
         result["telemetry_window_capped_days"] = telemetry_window_capped_days
 
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result
+        state[cache_key] = result if date_str else {"cached_at": now_ts, "payload": result}
         logger.info("[BLACKBOARD WRITE] Saved '%s' to session state.", cache_key)
 
     return result

@@ -611,7 +611,15 @@ def test_batch5_review_regressions():
                         },
                         "thresholdRules": [{"thresholdPercent": 0.5}],
                         "notificationsRule": {"pubsubTopic": "projects/p/topics/t"},
-                    }
+                    },
+                    {
+                        "displayName": "Label Scoped Budget",
+                        "budgetFilter": {
+                            "labels": {"env": ["sandbox"]},
+                        },
+                        "thresholdRules": [{"thresholdPercent": 0.5}],
+                        "notificationsRule": {"pubsubTopic": "projects/p/topics/t"},
+                    },
                 ]
             }
             api.billingAccounts.return_value.budgets.return_value.list.return_value = req

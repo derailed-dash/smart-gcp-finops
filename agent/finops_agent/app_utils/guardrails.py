@@ -110,6 +110,7 @@ def _check_billing_budgets(
         budgets_res = budgets_api.billingAccounts().budgets()
         req = budgets_res.list(parent=parent)
         pages = 0
+        resp: dict[str, Any] = {}
         while req is not None and pages < _MAX_PAGES:
             resp = req.execute() or {}
             pages += 1
@@ -117,7 +118,7 @@ def _check_billing_budgets(
             if not resp.get("nextPageToken"):
                 break
             req = budgets_res.list_next(previous_request=req, previous_response=resp)
-        if pages >= _MAX_PAGES:
+        if pages >= _MAX_PAGES and resp.get("nextPageToken"):
             notes.append(f"Billing Budgets list truncated at {_MAX_PAGES} pages.")
     except Exception as exc:
         logger.warning("Billing Budgets audit failed: %s", exc)
@@ -151,11 +152,18 @@ def _check_billing_budgets(
             not scoped_projects
             and not b_filter.get("services")
             and not b_filter.get("resourceAncestors")
+            and not b_filter.get("labels")
+            and not b_filter.get("subaccounts")
         ):
             account_wide_budget = True
-        elif not b_filter.get("services"):
-            # Only treat whole-project budgets (not single-service spend caps) as covering
-            # all services in the project.
+        elif (
+            not b_filter.get("services")
+            and not b_filter.get("resourceAncestors")
+            and not b_filter.get("labels")
+            and not b_filter.get("subaccounts")
+        ):
+            # Only treat whole-project budgets (not service/label/subaccount/folder-scoped caps)
+            # as covering all services in the project.
             for sp in scoped_projects:
                 num = str(sp).split("/")[-1].strip()
                 if num:
@@ -316,6 +324,7 @@ def _audit_bigquery_guardrails_project(
         req = metrics_res.list(parent=f"projects/{proj}/services/bigquery.googleapis.com")
         metrics: list[dict[str, Any]] = []
         pages = 0
+        resp: dict[str, Any] = {}
         while req is not None and pages < _MAX_PAGES:
             resp = req.execute() or {}
             pages += 1
@@ -323,7 +332,7 @@ def _audit_bigquery_guardrails_project(
             if not resp.get("nextPageToken"):
                 break
             req = metrics_res.list_next(previous_request=req, previous_response=resp)
-        if pages >= _MAX_PAGES:
+        if pages >= _MAX_PAGES and resp.get("nextPageToken"):
             notes.append(
                 f"{proj}: Service Usage quota metrics list truncated at {_MAX_PAGES} pages."
             )
@@ -433,6 +442,7 @@ def _audit_api_keys_project(
         req = keys_res.list(parent=f"projects/{proj}/locations/global")
         keys: list[dict[str, Any]] = []
         pages = 0
+        resp: dict[str, Any] = {}
         while req is not None and pages < _MAX_PAGES:
             resp = req.execute() or {}
             pages += 1
@@ -440,7 +450,7 @@ def _audit_api_keys_project(
             if not resp.get("nextPageToken"):
                 break
             req = keys_res.list_next(previous_request=req, previous_response=resp)
-        if pages >= _MAX_PAGES:
+        if pages >= _MAX_PAGES and resp.get("nextPageToken"):
             notes.append(f"{proj}: API Keys list truncated at {_MAX_PAGES} pages.")
     except Exception as exc:
         logger.warning("API Keys audit failed for %s: %s", proj, exc)
