@@ -17,22 +17,25 @@ on:
 jobs:
   deploy_and_test_staging:
     runs-on: ubuntu-latest
+    concurrency:
+      group: staging-deploy
+      cancel-in-progress: false
     permissions:
       contents: 'read'
       id-token: 'write'
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
       - id: 'auth'
         name: 'Authenticate to Google Cloud'
-        uses: 'google-github-actions/auth@v3'
+        uses: 'google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77' # v3
         with:
           workload_identity_provider: 'projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}'
           service_account: '${{ secrets.GCP_SERVICE_ACCOUNT }}'
@@ -40,7 +43,7 @@ jobs:
           project_id: ${{ vars.CICD_PROJECT_ID }}
 
       - name: Set up Cloud SDK
-        uses: 'google-github-actions/setup-gcloud@v3'
+        uses: 'google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db' # v3
 
       - name: Configure Docker for Artifact Registry
         run: |
@@ -102,7 +105,7 @@ jobs:
       - name: Deploy to Staging (Cloud Run BFF)
         run: |
           gcloud run deploy smart-gcp-finops \
-            --image ${{ vars.REGION }}-docker.pkg.dev/${{ vars.CICD_PROJECT_ID }}/${{ vars.ARTIFACT_REGISTRY_REPO_NAME }}/${{ vars.CONTAINER_NAME }} \
+            --image ${{ vars.REGION }}-docker.pkg.dev/${{ vars.CICD_PROJECT_ID }}/${{ vars.ARTIFACT_REGISTRY_REPO_NAME }}/${{ vars.CONTAINER_NAME }}:${{ github.sha }} \
             --region ${{ vars.REGION }} \
             --project ${{ vars.STAGING_PROJECT_ID }} \
             --service-account ${{ vars.APP_SERVICE_ACCOUNT_STAGING }} \
