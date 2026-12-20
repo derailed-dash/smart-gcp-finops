@@ -46,7 +46,7 @@ This repository is associated with a multi-part series of articles documenting t
 2. Dev Environment Setup with Google Antigravity, ADK, Agents CLI, MCP & Skills
 3. Building the dynamic UI with A2UI
 4. Authentication with IAP, Terraform, and CI/CD
-5. Observing, Evaluating & Tuning Our Agent with Gemini Enterprise Agent Platform
+5. Observing, Evaluating & Tuning Our Agent with Agent Platform
 
 ## Target Audience & Success Metrics
 
@@ -77,7 +77,8 @@ smart-gcp-finops/
 │   ├── DESIGN.md              # Visual identity, components, and UI design
 │   ├── JOURNEY-RUBRIC-AND-EVALS.md # Journey log and baseline eval scores
 │   ├── PRODUCT.md             # Product requirements, specifications, and success metrics
-│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B8)
+│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B12)
+│   ├── UPGRADING-GEMINI-AND-INTERACTIONS.md # Gemini 4 / Helium & Interactions API upgrade log
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
 │   ├── authentication-and-costs.md # Authentication model (Vertex AI vs API key) and cost drivers
 │   └── testing.md             # Testing strategy and verification instructions
@@ -145,7 +146,7 @@ make install && make playground
 | `make run`           | Shortcut for `make docker-run` to run the container locally        |
 | `make tf-plan`       | Initialise Terraform and plan infrastructure deployment           |
 | `make tf-apply`      | Initialise Terraform and apply deployment configuration           |
-| `make deploy-agent-runtime` | Deploy backend agent code to Gemini Enterprise Agent Runtime   |
+| `make deploy-agent-runtime` | Deploy backend agent code to Agent Runtime   |
 | `make get-agent-runtime-id` | Retrieve the deployed Agent Runtime ID (resource URN)              |
 | `make deploy-cloud-run` | Deploy BFF container to Cloud Run using Cloud Build. Pass `LOG_LEVEL=DEBUG` to enable debugging |
 
@@ -217,7 +218,7 @@ Before committing any changes to git, verify both the backend and frontend are h
 
 An interactive notebook is available at [adk_app_testing.ipynb](notebooks/adk_app_testing.ipynb) for testing the agent in a sandbox environment. This allows:
 - **Local Testing**: Instantiating the agent logic locally within the project virtual environment.
-- **Remote Testing (Agent Runtime)**: Interacting with the deployed Gemini Enterprise Agent Runtime.
+- **Remote Testing (Agent Runtime)**: Interacting with the deployed Agent Runtime.
 - **Remote Testing (Cloud Run)**: Triggering the deployed uvicorn server/SSE streaming interface.
 
 For full usage instructions, refer to the [Testing Guide](docs/testing.md#interactive-testing-via-jupyter-notebook).
@@ -241,7 +242,7 @@ To enable full debug logging in local development or deployed Cloud Run instance
 ## CI/CD & Deployment Flow
 
 FinSavant utilises a decoupled GitHub Actions pipeline to enforce a strict quality gate before releasing code to Production. The architecture splits the application into two deployed targets:
-1. **Agent Logic (Gemini Enterprise Agent Runtime)**: Managed serverless environment hosting the agent's Python code, callbacks, and tools.
+1. **Agent Logic (Agent Runtime)**: Managed serverless environment hosting the agent's Python code, callbacks, and tools.
 2. **BFF + UI (Cloud Run)**: A lightweight container hosting the static React assets and a FastAPI thin proxy layer.
 
 ### GitHub Actions Pipelines
@@ -267,11 +268,11 @@ IAP is enabled. Access the deployments via their respective custom domain URLs:
 
 For the agent and the executive dashboard to discover GCP resources, query active recommendations, and run cost audits, the querying developer's account (and the deployed application service account) must have the appropriate IAM roles and enabled APIs across all target projects and the organization.
 
-Please refer to the [IAM Permissions & Validation](deployment/README.md#iam-permissions--validation) section in the Deployment README for:
-- The **Consolidated IAM Setup Script** to apply Organization-level (Cloud Asset Viewer, Recommender Exporter, Recommender Viewer) and Project-level (Recommender Viewer, Cloud Asset Viewer) bindings in one block for users and service accounts.
+Please refer to the [IAM Permissions Matrix](deployment/README.md#finops-permissions--roles) and [IAM Permissions & Validation](deployment/README.md#iam-permissions--validation) sections in the Deployment README for:
+- The complete **IAM Permissions Matrix** (App SAs, Local Developer User, and CI/CD Runner SA across Billing, Org, Deploy, and Standalone/Orgless scopes).
+- Why standalone/orgless billing-linked projects require **both** `roles/cloudasset.viewer` **and** `roles/browser` (plus `roles/recommender.viewer` and `roles/cloudaicompanion.user` for live `optimize_costs` insights) — either via `orgless_monitored_project_ids` in Terraform (recommended) or the **Consolidated IAM Setup Script**.
 - Required API activation checklist (`cloudresourcemanager.googleapis.com`, `recommender.googleapis.com`, `geminicloudassist.googleapis.com`, `cloudaicompanion.googleapis.com`) on standalone/scratch projects.
-- Gemini Cloud Assist troubleshooting and manual roles configuration.
-- The validation command to verify your user's permissions.
+- Gemini Cloud Assist troubleshooting and the validation command to verify your user's permissions.
 
 ## Technical Architecture
 
@@ -295,7 +296,7 @@ For a detailed breakdown of authentication options (Vertex AI vs. `GEMINI_API_KE
 - [Using Google IAP with Cloud Run without a Load Balancer (Dazbo on Medium)](https://medium.com/google-cloud/using-google-identity-aware-proxy-iap-with-cloud-run-without-a-load-balancer-27db89b9ed49?sharedUserId=derailed.dash)
 - [FinSavant Video Demo (YouTube)](https://youtu.be/zs_IRUxIx4E)
 
-### Gemini Enterprise Agent Platform & ADK
+### Agent Platform & ADK
 - [Gemini Enterprise Agent Platform Overview](https://docs.cloud.google.com/gemini-enterprise-agent-platform/overview?utm_campaign=DEVECO_GDEMembers&utm_source=deveco)
 - [Agent Runtime (ADK Hosting)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/build/runtime?utm_campaign=DEVECO_GDEMembers&utm_source=deveco)
 - [ADK Agent Building Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/build/adk?utm_campaign=DEVECO_GDEMembers&utm_source=deveco)
