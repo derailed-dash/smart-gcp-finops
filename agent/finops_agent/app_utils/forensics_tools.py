@@ -17,20 +17,29 @@ How:
     ``serviceruntime`` and Cloud Audit Log probes, strictly enforcing ``allowed_projects`` scoping.
 """
 
-import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from google.adk.tools import ToolContext
 
+from finops_agent.app_utils.ai_forensics import (
+    analyse_ai_caller_attribution,
+    analyse_ai_sku_economics,
+)
 from finops_agent.app_utils.billing_common import (
     NON_USAGE_COST_TYPE_FILTER,
     get_cost_sql_expr,
     normalise_cost_basis,
+    parse_billing_labels,
     resolve_audit_log_service_id,
     resolve_spike_dates,
+)
+from finops_agent.app_utils.serverless_forensics import (
+    compute_unit_economics,
+    get_top_bigquery_cost_jobs,
+    investigate_cloud_run_forensics,
 )
 from finops_agent.app_utils.telemetry_probes import (
     _fold_monitoring_errors,
@@ -267,27 +276,6 @@ def investigate_service_telemetry_window(
     }
 
 
-def _parse_billing_labels(labels_json: Any) -> dict[str, str]:
-    """Parses BigQuery ``TO_JSON_STRING(labels)`` output into a flat ``{key: value}`` dictionary."""
-    if isinstance(labels_json, dict):
-        return {str(k): str(v) for k, v in labels_json.items() if k is not None}
-    if not labels_json or not isinstance(labels_json, str):
-        return {}
-    try:
-        parsed = json.loads(labels_json)
-    except (ValueError, TypeError):
-        return {}
-    if isinstance(parsed, dict):
-        return {str(k): str(v) for k, v in parsed.items() if k is not None}
-    if isinstance(parsed, list):
-        out: dict[str, str] = {}
-        for item in parsed:
-            if isinstance(item, dict) and item.get("key") is not None:
-                out[str(item["key"])] = str(item.get("value", ""))
-        return out
-    return {}
-
-
 def _compute_peak_hour_window(
     hourly_rows: list[dict[str, Any]],
     date_formatted: str,
@@ -424,7 +412,7 @@ LIMIT 5;
         start_time=window_start_iso,
         end_time=window_end_iso,
     )
-    return {
+    payload: dict[str, Any] = {
         "probe_type": f"{domain}_telemetry",
         "domain": domain,
         "project_id": project_id,
@@ -439,6 +427,38 @@ LIMIT 5;
         "data_access_logs_status": probe["data_access_logs_status"],
         "data_access_disclosure": probe["data_access_disclosure"],
     }
+    if domain == "gemini_ai":
+        payload["caller_attribution"] = analyse_ai_caller_attribution(
+            probe["monitoring_api_metrics"], probe["audit_findings"]
+        )
+    elif domain == "serverless" and gcp_service_id == "run.googleapis.com":
+        payload["cloud_run_forensics"] = investigate_cloud_run_forensics(
+            project_ids=[project_id],
+            start_time=window_start_iso,
+            end_time=window_end_iso,
+        )
+    elif domain == "bigquery":
+        hours_since = int(
+            (datetime.now(UTC) - _parse_iso_utc(window_start_iso)).total_seconds() // 3600
+        )
+        if hours_since + 1 > 168:
+            payload["top_bq_jobs"] = {
+                "status": "outside_lookback_window",
+                "jobs": [],
+                "window_note": (
+                    f"Spike window ({window_start_iso}) is older than the 168-hour (7-day) "
+                    "INFORMATION_SCHEMA.JOBS_BY_PROJECT forensics lookback; skipping recent jobs."
+                ),
+            }
+        else:
+            bq_hours = min(max(hours_since + 1, 24), 168)
+            payload["top_bq_jobs"] = get_top_bigquery_cost_jobs(
+                hours=bq_hours,
+                project_id=project_id,
+                limit=10,
+                tool_context=tool_context,
+            )
+    return payload
 
 
 def get_spike_forensics(
@@ -476,6 +496,26 @@ def get_spike_forensics(
     if service:
         clean_service = re.sub(r"[^a-zA-Z0-9 _/\-\.]", "", service).strip() or None
 
+    # Fail closed before reading session blackboard cache (B2)
+    allowed_projects = _resolve_allowed_projects(tool_context)
+    if allowed_projects is not None and (
+        len(allowed_projects) == 0 or (clean_project and clean_project not in allowed_projects)
+    ):
+        return {
+            "date": date_formatted,
+            "previous_date": prev_date_formatted,
+            "currency": "GBP",
+            "cost_basis": basis,
+            "project_filter": clean_project,
+            "service_filter": clean_service,
+            "primary_domain": "none",
+            "data_access_logs_status": "no_permitted_projects",
+            "top_movers": [],
+            "hourly_timeline": [],
+            "telemetry_probes": [],
+            "unit_economics": [],
+        }
+
     state = getattr(tool_context, "state", None)
     cache_key = (
         f"spike_forensics_{date_formatted}_{clean_project or 'all'}_"
@@ -502,6 +542,7 @@ SELECT
   sku.description AS sku_description,
   usage.unit AS usage_unit,
   TO_JSON_STRING(labels) AS labels_json,
+  TO_JSON_STRING(system_labels) AS system_labels_json,
   ANY_VALUE(currency) AS currency,
   SUM(CASE WHEN DATE(usage_start_time) = '{date_formatted}' THEN {cost_expr} ELSE 0 END) AS spike_day_cost,
   SUM(CASE WHEN DATE(usage_start_time) = '{prev_date_formatted}' THEN {cost_expr} ELSE 0 END) AS prev_day_cost,
@@ -514,7 +555,7 @@ WHERE export_time >= TIMESTAMP('{prev_date_formatted}')
   AND usage_start_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 1 DAY)
   AND {NON_USAGE_COST_TYPE_FILTER}
   {extra_filter_sql}
-GROUP BY 1, 2, 3, 4, 5
+GROUP BY 1, 2, 3, 4, 5, 6
 HAVING spike_day_cost > 0 OR prev_day_cost > 0
 ORDER BY (spike_day_cost - prev_day_cost) DESC
 LIMIT 15;
@@ -558,7 +599,8 @@ ORDER BY 1 ASC;
                 "sku": sku,
                 "domain": classify_spend_domain(svc, sku),
                 "usage_unit": str(row.get("usage_unit") or ""),
-                "labels": _parse_billing_labels(row.get("labels_json")),
+                "labels": parse_billing_labels(row.get("labels_json")),
+                "system_labels": parse_billing_labels(row.get("system_labels_json")),
                 "spike_day_cost": round(spike_cost, 4),
                 "prev_day_cost": round(prev_cost, 4),
                 "cost_delta": round(delta, 4),
@@ -599,7 +641,7 @@ ORDER BY 1 ASC;
         if len(telemetry_probes) >= 2:
             break
 
-    result = {
+    result: dict[str, Any] = {
         "date": date_formatted,
         "previous_date": prev_date_formatted,
         "currency": currency,
@@ -612,7 +654,11 @@ ORDER BY 1 ASC;
         "top_movers": top_movers,
         "hourly_timeline": hourly_timeline,
         "telemetry_probes": telemetry_probes,
+        "unit_economics": compute_unit_economics(top_movers),
     }
+    if primary_domain == "gemini_ai":
+        ai_movers = [m for m in top_movers if m["domain"] == "gemini_ai"]
+        result["ai_sku_economics"] = analyse_ai_sku_economics(ai_movers)
 
     if state is not None and not isinstance(state, MagicMock):
         state[cache_key] = result
