@@ -145,7 +145,7 @@ Cached Queries List:
                 "thinking_level": resolve_thinking_level(
                     settings.fast_model_thinking_level
                 ).value.lower(),
-                "max_output_tokens": 2048,
+                "max_output_tokens": 4096,
             },
         )
 
