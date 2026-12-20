@@ -22,6 +22,7 @@ def mock_settings():
         mock_set.google_cloud_billing_project = "billing-proj"
         mock_set.billing_export_dataset = "billing_dataset"
         mock_set.google_cloud_billing_account = "123456-7890AB-CDEF01"
+        mock_set.spend_analysis_daily_cost_threshold = 0.5
         yield mock_set
 
 
@@ -282,12 +283,13 @@ def test_get_precomputed_spend_analysis_defaults(mock_bq_client, mock_settings, 
 def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
     mock_bq_client, mock_settings, mock_context
 ):
-    """Verify calendar-MTD spend, rolling periodSpend, EOM forecast, ISO dates, and shared anomalies."""
+    """Verify UTC calendar-MTD, lookback floor when days < today.day, apples-to-apples mtdChange,
+    telemetry-day forecast denominator, and ISO dates."""
     import calendar
     import datetime
 
     token = ALLOWED_PROJECTS_VAR.set(None)
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.UTC).date()
     month_start = today.replace(day=1)
     prev_month_day = month_start - datetime.timedelta(days=5)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
@@ -304,11 +306,25 @@ def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
             "daily_cost": 5.0,
         },
     ]
+    period_rows = [
+        {
+            "is_current_period": False,
+            "project_id": "proj-a",
+            "service_description": "Gemini API",
+            "sku_description": "Tokens",
+            "period_cost": 10.0,
+            "currency": "GBP",
+        }
+    ]
+    seen_sql: list[str] = []
 
     def query_side_effect(sql):
+        seen_sql.append(sql)
         mock_job = MagicMock()
         if "DATE(usage_start_time)" in sql:
             mock_job.result.return_value = daily_rows
+        elif "is_current_period" in sql:
+            mock_job.result.return_value = period_rows
         else:
             mock_job.result.return_value = []
         return mock_job
@@ -318,12 +334,20 @@ def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
         res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
         assert res["mtdSpend"] == 5.0
         assert res["periodSpend"] == 15.0
-        assert res["forecast"] == round((5.0 / max(today.day, 1)) * days_in_month, 2)
+        # Apples-to-apples: periodSpend (15.0) vs prev_spend (10.0) => +50.0%
+        assert res["mtdChange"] == 50.0
+        # Latest current-month telemetry day is month_start (day=1)
+        assert res["forecast"] == round((5.0 / 1) * days_in_month, 2)
         assert res["anomaliesCount"] == 0
         assert [s["date"] for s in res["recentSpikes"]] == [
             prev_month_day.isoformat(),
             month_start.isoformat(),
         ]
+        # Verify days < today.day still scans back to month_start for full MTD
+        seen_sql.clear()
+        short_res = get_precomputed_spend_analysis(days=7, tool_context=mock_context)
+        assert f"INTERVAL {max(7, today.day)} DAY" in seen_sql[0]
+        assert short_res["mtdSpend"] == 5.0
     finally:
         ALLOWED_PROJECTS_VAR.reset(token)
 
@@ -331,11 +355,11 @@ def test_get_precomputed_spend_analysis_aligns_mtd_and_anomalies(
 def test_get_precomputed_spend_analysis_includes_low_spend_days_in_anomaly_baseline(
     mock_bq_client, mock_settings, mock_context
 ):
-    """Low-spend days (<= 0.50) must still feed count_statistical_anomalies baseline."""
+    """Low-spend days (<= 0.50) must pass q1's 0.01 SQL floor and feed count_statistical_anomalies."""
     import datetime
 
     token = ALLOWED_PROJECTS_VAR.set(None)
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.UTC).date()
     daily_rows = [
         {
             "usage_date": (today - datetime.timedelta(days=5 - idx)).isoformat(),
@@ -344,8 +368,10 @@ def test_get_precomputed_spend_analysis_includes_low_spend_days_in_anomaly_basel
         }
         for idx, cost in enumerate([0.10, 0.12, 0.08, 0.13, 0.07, 2.00])
     ]
+    seen_sql: list[str] = []
 
     def query_side_effect(sql):
+        seen_sql.append(sql)
         mock_job = MagicMock()
         if "DATE(usage_start_time)" in sql:
             mock_job.result.return_value = daily_rows
@@ -356,6 +382,7 @@ def test_get_precomputed_spend_analysis_includes_low_spend_days_in_anomaly_basel
     mock_bq_client.query.side_effect = query_side_effect
     try:
         res = get_precomputed_spend_analysis(days=30, tool_context=mock_context)
+        assert "HAVING daily_cost > 0.01" in seen_sql[0]
         assert len(res["recentSpikes"]) == 1
         assert res["anomaliesCount"] == 1
     finally:

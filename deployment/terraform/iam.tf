@@ -159,7 +159,7 @@ resource "google_project_iam_member" "orgless_project_access" {
   for_each = {
     for triple in setproduct(
       keys(local.deploy_project_ids),
-      var.orgless_monitored_project_ids,
+      toset(var.orgless_monitored_project_ids),
       ["roles/cloudasset.viewer", "roles/browser", "roles/recommender.viewer", "roles/cloudaicompanion.user"]
     ) :
     "${triple[0]}-${triple[1]}-${triple[2]}" => {

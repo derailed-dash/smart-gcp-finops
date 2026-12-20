@@ -564,6 +564,7 @@ export default function App() {
   const dashboardRenderData = (activePayload.type === 'dashboard' && activePayload.data && !Array.isArray(activePayload.data)) 
     ? activePayload.data 
     : dashboardData;
+  const scopedProjectsCount = dashboardRenderData?.scopedProjectsCount ?? dashboardData?.scopedProjectsCount;
 
   const currencySymbol = (() => {
     const cur = activePayload?.data?.currency || dashboardData?.currency || 'GBP';
@@ -1203,7 +1204,7 @@ export default function App() {
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '24px', whiteSpace: 'nowrap' }}>
-            {dashboardRenderData?.scopedProjectsCount !== undefined && (
+            {scopedProjectsCount !== undefined && (
               <span
                 title="Metrics are scoped strictly to GCP projects accessible to both your IAM identity and the app service account. Orgless or standalone projects require explicit roles/cloudasset.viewer and roles/browser grants on the app service account."
                 style={{
@@ -1217,7 +1218,7 @@ export default function App() {
                   cursor: 'help'
                 }}
               >
-                SCOPED: {dashboardRenderData.scopedProjectsCount} PROJECTS
+                SCOPED: {scopedProjectsCount} {scopedProjectsCount === 1 ? 'PROJECT' : 'PROJECTS'}
               </span>
             )}
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>

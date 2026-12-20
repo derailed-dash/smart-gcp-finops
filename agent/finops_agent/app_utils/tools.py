@@ -25,7 +25,7 @@ Data Latency & Intra-Day Telemetry Strategy:
 import logging
 import re
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -497,7 +497,14 @@ def get_precomputed_spend_analysis(
             )
             return cached
 
-    # 1. Daily Service-level Costs (Last N Days)
+    now = datetime.now(UTC)
+    today = now.date()
+    lookback_days = max(days, today.day)
+    month_start = today.replace(day=1).isoformat()
+    period_cutoff = (today - timedelta(days=days)).isoformat()
+
+    # 1. Daily Service-level Costs (covers both requested period and full calendar MTD)
+    # Use 0.01 floor to match dashboard_data.py; apply display threshold only to recentSpikes.
     q1 = f"""
 SELECT
   DATE(usage_start_time) as usage_date,
@@ -505,10 +512,10 @@ SELECT
   SUM(cost) as daily_cost,
   currency
 FROM `{standard_table_id}`
-WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
-  AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
+WHERE export_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
+  AND usage_start_time >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {lookback_days} DAY))
 GROUP BY 1, 2, 4
-HAVING daily_cost > {settings.spend_analysis_daily_cost_threshold}
+HAVING daily_cost > 0.01
 ORDER BY usage_date ASC;
 """
 
@@ -559,29 +566,35 @@ ORDER BY cost DESC;
 
     # Align calendar-MTD, forecast, and statistical anomaly maths with dashboard_data.py
     import calendar
-    import datetime
 
     from finops_agent.app_utils.dashboard_data import count_statistical_anomalies
-
-    today = datetime.date.today()
-    month_start = today.replace(day=1).strftime("%Y-%m-%d")
 
     mtd_spend = sum(
         float(row["daily_cost"])
         for row in res1
         if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= month_start
     )
-    period_spend = sum(float(row["daily_cost"]) for row in res1)
+    period_spend = sum(
+        float(row["daily_cost"])
+        for row in res1
+        if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= period_cutoff
+    )
 
     prev_spend = sum(float(row["period_cost"]) for row in res2 if not row["is_current_period"])
 
     if prev_spend > 0:
-        mtd_change = ((mtd_spend - prev_spend) / prev_spend) * 100.0
+        mtd_change = ((period_spend - prev_spend) / prev_spend) * 100.0
     else:
         mtd_change = 100.0
 
     days_in_month = calendar.monthrange(today.year, today.month)[1]
-    elapsed_days = max(today.day, 1)
+    mtd_days = [
+        int(str(row["usage_date"]).split("T")[0].split("-")[2])
+        for row in res1
+        if row.get("usage_date") and str(row["usage_date"]).split("T")[0] >= month_start
+    ]
+    elapsed_days = min(max(mtd_days), days_in_month) if mtd_days else max(today.day, 1)
+    elapsed_days = max(elapsed_days, 1)
     eom_forecast = (mtd_spend / elapsed_days) * days_in_month
 
     if days > 30:
@@ -621,6 +634,8 @@ ORDER BY cost DESC;
     services_seen: set[str] = set()
     for row in res1:
         date_str = str(row["usage_date"]).split("T")[0]
+        if date_str < period_cutoff:
+            continue
         svc = row["service_description"]
         cost = float(row["daily_cost"])
 
@@ -629,10 +644,11 @@ ORDER BY cost DESC;
         daily_groups[date_str][svc] = daily_groups[date_str].get(svc, 0.0) + cost
         services_seen.add(svc)
 
+    display_threshold = float(settings.spend_analysis_daily_cost_threshold)
     recent_spikes = []
     for dt, svcs in daily_groups.items():
         total_day_cost = sum(svcs.values())
-        if total_day_cost > 0.50:
+        if total_day_cost > display_threshold:
             day_dict: dict[str, Any] = {"date": dt}
             for s in services_seen:
                 day_dict[s] = round(svcs.get(s, 0.0), 2)
