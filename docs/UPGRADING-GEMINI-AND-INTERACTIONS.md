@@ -2,6 +2,9 @@
 
 This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemini-3.8-flash` / `gemini-3.5-flash-lite` (classic `generateContent` API, `google-adk 2.5.0`, `google-genai 2.12.1`) to **Gemini 4 / Gemini Helium** and the **Gemini Interactions API**.
 
+- **Pull Request:** [derailed-dash/smart-gcp-finops#29](https://github.com/derailed-dash/smart-gcp-finops/pull/29) (`feat/migrate-gemini-4-interactions` → `main`)
+- **Upstream Tracking:** [google/adk-python#8644](https://github.com/google/adk-python/issues/8644) (pending fix PR `#8645`); related closed `single_turn` fix: [google/adk-python#7349](https://github.com/google/adk-python/issues/7349)
+
 ## Target Configuration
 
 | Setting | Phase 1 Baseline | Phase 2 Target | Notes |
@@ -52,12 +55,12 @@ This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemin
   - When a `mode="task"` subagent has `use_interactions_api=True`, turn 2+ sets `llm_request.previous_interaction_id`, routing `google/adk/flows/llm_flows/context/_contents.py` (lines 155–182) into `_get_current_turn_contents(..., isolation_scope="<agent>@call_...")`.
   - `_get_current_turn_contents()` scans backwards for an event inside `isolation_scope` with `author == "user"` or `is_other_reply`. Task subagents have no such scoped event (their task input is synthesised only inside `_get_contents()`), so `turn_start` stays `None` and it returns `[]`.
   - Result: `llm_request.contents == []` on every post-tool turn — `FunctionResultStepParam` is never sent to the Interactions API, and all 4 `mode="task"` subagents (`billing_explorer`, `infrastructure_auditor`, `cloud_advisor`, `root_cause_analyst`) hallucinated that their tools returned no data (`make eval` dropped to `1/6 passed`).
-  - `knowledge_assistant` (`mode="single_turn"`) was unaffected and passed `1.0 / 1.0` with `use_interactions_api=True`.
-  - **Workaround:** Set `use_interactions_api=False` on the 4 `mode="task"` subagents (keeping `gemini-4-neon` / `gemini-helium` and externalised `ThinkingConfig`), while keeping `use_interactions_api=True` on `root_agent`, `knowledge_assistant`, and `callbacks.py`. Re-enable once upstream `google-adk` fixes `_get_current_turn_contents()` for `isolation_scope`.
+  - `knowledge_assistant` (`mode="single_turn"`) was unaffected and passed `1.0 / 1.0` with `use_interactions_api=True` (earlier fixed upstream in [google/adk-python#7349](https://github.com/google/adk-python/issues/7349)).
+  - **Workaround:** Set `use_interactions_api=False` on the 4 `mode="task"` subagents (keeping `gemini-4-neon` / `gemini-helium` and externalised `ThinkingConfig`), while keeping `use_interactions_api=True` on `root_agent`, `knowledge_assistant`, and `callbacks.py`. Tracked upstream in [google/adk-python#8644](https://github.com/google/adk-python/issues/8644) (fix pending in PR `#8645`); re-enable once upstream `google-adk` fixes `_get_current_turn_contents()` for `isolation_scope`.
 - **Orphaned `root_agent` `function_call` in `before_agent_clean_history` CASE 3:**
   - Consolidating a subagent's `function_response` into `current_user_ev` (`events[0]`) without removing `root_agent`'s matching `function_call` event left `events[-1]` as a `model` event.
   - This triggered `WARNING - _rearranger.py:351 - Dropping function calls with no matching function response`, prevented `before_model_bypass` Scenario A (which inspects `ctx.session.events[-1]`) from firing, and caused Interactions API `_get_latest_user_contents()` to drop `events[0]`.
-  - **Fix:** Track `consolidated_call_ids` and `consolidated_names` in `agent/finops_agent/callbacks.py` (`before_agent_clean_history` CASE 3) and prune matching text-free `root_agent` `function_call` events so `events[-1]` is cleanly the consolidated user event. Covered by expanded tests in `tests/unit/test_multiagent.py`; `_rearranger.py` warnings dropped to zero in live `make eval`.
+  - **Fix:** Track `consolidated_call_ids` and `consolidated_unkeyed_names` (populated only when `not call_id`) in `agent/finops_agent/callbacks.py` (`before_agent_clean_history` CASE 3) and prune matching text-free `root_agent` `function_call` events so `events[-1]` is cleanly the consolidated user event. Covered by expanded tests (including asymmetric ID cases) in `tests/unit/test_multiagent.py`; `_rearranger.py` warnings dropped to zero in live `make eval`.
 - **ADK 2.17.1 CLI / runtime notices:**
   - `adk eval` now prompts interactively on first run: `Enable telemetry? [Y/n]:` (answered `n`; non-interactive CI runs can call `adk telemetry disable` or pipe `n`).
   - Logs `DeprecationWarning: GOOGLE_GENAI_USE_VERTEXAI is deprecated, please use GOOGLE_GENAI_USE_ENTERPRISE instead` (left unchanged for now pending SDK/Agent Runtime alignment).
@@ -68,7 +71,7 @@ This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemin
 ### Deterministic & Rubric Summary (`B1`–`B12`)
 
 - **Static checks:** `uv run codespell` and `uv run ruff check . --diff` — **PASS**.
-- **Unit tests:** `uv run pytest tests/unit -q` — **117 passed**, 3 warnings (`27.93s`).
+- **Unit tests:** `uv run pytest tests/unit -q` — **119 passed**, 3 warnings (post PR #29 review fixes).
 - **Integration tests (pre-workaround run, all 6 agents `use_interactions_api=True`):** `uv run pytest tests/integration -q` — **5 passed**, 90 warnings (`157.24s`). *(Note: re-run integration tests after Staging deploy or before merging if desired; live `make eval` below exercised the post-fix code path end to end.)*
 - **3-tier rubric (`B1`–`B12`, pre-workaround pass):** Tier 1 `PASS`, Tier 1.5 `0 FAIL_FAST`, Tier 2 stateless critic returned **7/7 `PASS`, 0 defects** (`B2`, `B3`, `B4`, `B9`, `B10`, `B11`, `B12`). `docs/RUBRIC.md` `B10` has been updated to match the hybrid `use_interactions_api` workaround.
 - **Terraform preview:** `make tf-plan` — **`Plan: 2 to add, 4 to change, 0 to destroy`** (`MODEL` → `gemini-4-neon`, `FAST_MODEL` → `gemini-helium`, `+ MODEL_THINKING_LEVEL=MEDIUM`, `+ FAST_MODEL_THINKING_LEVEL=LOW`, plus 2 existing IAP bindings).
