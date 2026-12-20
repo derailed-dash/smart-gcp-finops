@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     digest = format_fast_burn_digest(report)
 
-    delivery = {"sent": False, "dry_run": True}
+    delivery = {"sent": False, "dry_run": not args.send}
     bq_errors = list((report.get("bigquery_summary") or {}).get("project_errors") or [])
     should_notify = bool(report["alerts"] or (args.alert_on_errors and bq_errors))
     if args.send and not args.webhook_url:

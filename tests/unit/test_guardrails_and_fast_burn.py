@@ -484,6 +484,26 @@ def test_batch5_review_regressions():
     )
     slack_text = digest["slack_payload"]["blocks"][1]["text"]["text"]
     assert "A &amp; B &lt;tag&gt;" in slack_text
+    assert "<https://finsavant.example.com/?prompt=hi|Investigate in FinSavant>" in slack_text
+
+    # Relative deep link must not be wrapped in Slack angle-bracket mrkdwn hyperlink
+    rel_digest = format_fast_burn_digest(
+        {
+            "checked_at": "2026-12-20T15:00:00Z",
+            "target_projects": ["proj-a"],
+            "alerts": [
+                {
+                    "alert_type": "api_volume_spike",
+                    "severity": "HIGH",
+                    "summary": "Local check",
+                    "deep_link": "/?prompt=hi",
+                }
+            ],
+        }
+    )
+    rel_slack = rel_digest["slack_payload"]["blocks"][1]["text"]["text"]
+    assert "</?prompt=hi|" not in rel_slack
+    assert "Investigate in FinSavant" not in rel_slack
 
     with (
         patch(

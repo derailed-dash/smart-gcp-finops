@@ -274,12 +274,15 @@ def format_fast_burn_digest(report: dict[str, Any]) -> dict[str, Any]:
         slack_summary = summary.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         link = str(alert.get("deep_link") or "")
         lines.append(f"- **[{sev}] `{a_type}`** — {summary} ([Investigate in FinSavant]({link}))")
+        slack_text = f"*[{sev}] `{a_type}`* — {slack_summary}"
+        if link.startswith(("http://", "https://")):
+            slack_text += f"\n<{link}|Investigate in FinSavant>"
         blocks.append(
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*[{sev}] `{a_type}`* — {slack_summary}\n<{link}|Investigate in FinSavant>",
+                    "text": slack_text,
                 },
             }
         )
