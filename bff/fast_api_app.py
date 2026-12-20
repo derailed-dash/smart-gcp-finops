@@ -603,8 +603,8 @@ async def chat_stream(request: Request):
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
                         elif not has_yielded_partial_for_turn:
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
-            if not is_partial:
-                has_yielded_partial_for_turn = False
+                if not is_partial and getattr(event.content, "parts", None):
+                    has_yielded_partial_for_turn = False
 
             # Stream intermediate reasoning/tool status updates
             if hasattr(event, "status") and event.status:
@@ -641,7 +641,7 @@ async def chat_stream(request: Request):
                 except Exception:
                     pass
 
-            if hasattr(event, "get_function_responses"):
+            if not is_partial and hasattr(event, "get_function_responses"):
                 try:
                     function_responses = event.get_function_responses()
                     if function_responses:

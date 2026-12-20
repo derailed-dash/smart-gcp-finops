@@ -60,6 +60,8 @@ from finops_agent.config import settings
 
 logger = logging.getLogger(__name__)
 
+_AUTO_DATE_SENTINELS = frozenset({"", "auto", "latest", "unknown", "none", "null"})
+
 __all__ = [
     "_sanitise_service_ids",
     "build_data_access_disclosure",
@@ -538,13 +540,18 @@ def get_spike_forensics(
     if service:
         clean_service = re.sub(r"[^a-zA-Z0-9 _/\-\.]", "", service).strip() or None
 
+    resolved_input_date = date_str.strip() if isinstance(date_str, str) else ""
+    is_auto_date = resolved_input_date.lower() in _AUTO_DATE_SENTINELS
+
     # Fail closed before peak-date auto-detection or session blackboard cache reads (B2)
     allowed_projects = _resolve_allowed_projects(tool_context)
     if allowed_projects is not None and (
         len(allowed_projects) == 0 or (clean_project and clean_project not in allowed_projects)
     ):
-        if date_str and date_str.strip():
-            date_formatted, prev_date_formatted = _resolve_spike_dates(date_str, tool_context)
+        if not is_auto_date:
+            date_formatted, prev_date_formatted = _resolve_spike_dates(
+                resolved_input_date, tool_context
+            )
         else:
             date_formatted, prev_date_formatted = "", ""
         return {
@@ -562,9 +569,7 @@ def get_spike_forensics(
             "unit_economics": [],
         }
 
-    _auto_date_sentinels = frozenset({"", "auto", "latest", "unknown", "none", "null"})
-    resolved_input_date = date_str.strip() if isinstance(date_str, str) else ""
-    if resolved_input_date.lower() in _auto_date_sentinels:
+    if is_auto_date:
         detected_date = _detect_peak_spike_date(
             cost_expr=cost_expr,
             clean_project=clean_project,

@@ -227,43 +227,50 @@ def test_chat_stream_remote_retry_preserves_security_constraint_and_isolates_ses
     mock_engine.async_create_session = mock_async_create_session
     mock_engine.async_stream_query = mock_async_stream
 
-    with (
-        patch.dict(
-            "os.environ",
-            {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
-            clear=True,
-        ),
-        patch(
-            "bff.fast_api_app.get_user_accessible_projects",
-            side_effect=lambda email: {f"proj-{email.split('@')[0]}"},
-        ),
-    ):
-        resp_a = client.post(
-            "/api/chat/stream",
-            json={"message": "check spend"},
-            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user-a@example.com"},
-        )
-        assert resp_a.status_code == 200
-        assert "Recovered response" in resp_a.text
+    try:
+        with (
+            patch.dict(
+                "os.environ",
+                {"AGENT_RUNTIME_ID": "projects/123/locations/europe-west1/reasoningEngines/456"},
+                clear=True,
+            ),
+            patch(
+                "bff.fast_api_app.get_user_accessible_projects",
+                side_effect=lambda email: {f"proj-{email.split('@')[0]}"},
+            ),
+        ):
+            resp_a = client.post(
+                "/api/chat/stream",
+                json={"message": "check spend"},
+                headers={
+                    "X-Goog-Authenticated-User-Email": "accounts.google.com:user-a@example.com"
+                },
+            )
+            assert resp_a.status_code == 200
+            assert "Recovered response" in resp_a.text
 
-        resp_b = client.post(
-            "/api/chat/stream",
-            json={"message": "check spend"},
-            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:user-b@example.com"},
-        )
-        assert resp_b.status_code == 200
-        assert "Recovered response" in resp_b.text
+            resp_b = client.post(
+                "/api/chat/stream",
+                json={"message": "check spend"},
+                headers={
+                    "X-Goog-Authenticated-User-Email": "accounts.google.com:user-b@example.com"
+                },
+            )
+            assert resp_b.status_code == 200
+            assert "Recovered response" in resp_b.text
 
-    # Every call (including the SessionNotFoundError retry) must carry SECURITY CONSTRAINT
-    assert len(recorded_messages) == 3
-    for _, msg in recorded_messages:
-        assert "SECURITY CONSTRAINT:" in msg
+        # Every call (including the SessionNotFoundError retry) must carry SECURITY CONSTRAINT
+        assert len(recorded_messages) == 3
+        for _, msg in recorded_messages:
+            assert "SECURITY CONSTRAINT:" in msg
 
-    # Distinct users must not share remote sessions
-    assert "user-a@example.com" not in AppState.remote_sessions
-    assert "user-b@example.com" in AppState.remote_sessions
-    assert AppState.remote_sessions["user-b@example.com"].startswith("sess-user-b@example.com-")
-    AppState.reset_remote_agent_engine()
+        # Distinct users must not share remote sessions
+        assert "user-a@example.com" not in AppState.remote_sessions
+        assert "user-b@example.com" in AppState.remote_sessions
+        assert AppState.remote_sessions["user-b@example.com"].startswith("sess-user-b@example.com-")
+    finally:
+        AppState.reset_remote_agent_engine()
+        AppState.remote_sessions.clear()
 
 
 def test_get_status_endpoint():
@@ -475,7 +482,15 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
         ev.get_function_responses.return_value = []
         return ev
 
-    # Partial progressive function-call chunk must not reset turn flag or emit duplicate tool logs
+    # Partial progressive function-call/response chunks and metadata-only state-delta events
+    # (content=None, partial=False) must not reset turn flag or emit duplicate tool logs.
+    ev_state_delta = MagicMock()
+    ev_state_delta.content = None
+    ev_state_delta.partial = False
+    ev_state_delta.status = None
+    ev_state_delta.get_function_calls.return_value = []
+    ev_state_delta.get_function_responses.return_value = []
+
     ev_partial_tool_call = MagicMock()
     ev_partial_tool_call.content = None
     ev_partial_tool_call.partial = True
@@ -486,6 +501,17 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
     fc_partial.id = "fc-1"
     ev_partial_tool_call.get_function_calls.return_value = [fc_partial]
     ev_partial_tool_call.get_function_responses.return_value = []
+
+    ev_partial_tool_resp = MagicMock()
+    ev_partial_tool_resp.content = None
+    ev_partial_tool_resp.partial = True
+    ev_partial_tool_resp.status = None
+    fr_partial = MagicMock()
+    fr_partial.name = "get_spike_forensics"
+    fr_partial.response = {"partial": True}
+    fr_partial.id = "fr-1"
+    ev_partial_tool_resp.get_function_calls.return_value = []
+    ev_partial_tool_resp.get_function_responses.return_value = [fr_partial]
 
     ev_tool_call = MagicMock()
     ev_tool_call.content = None
@@ -498,12 +524,26 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
     ev_tool_call.get_function_calls.return_value = [fc]
     ev_tool_call.get_function_responses.return_value = []
 
+    ev_tool_resp = MagicMock()
+    ev_tool_resp.content = None
+    ev_tool_resp.partial = False
+    ev_tool_resp.status = None
+    fr = MagicMock()
+    fr.name = "get_spike_forensics"
+    fr.response = {"date": "2026-11-21"}
+    fr.id = "fr-1"
+    ev_tool_resp.get_function_calls.return_value = []
+    ev_tool_resp.get_function_responses.return_value = [fr]
+
     events_by_payload = {
         "p1": _make_text_event("Turn 1 ", partial=True),
         "p2": _make_text_event("delta.", partial=True),
+        "sd": ev_state_delta,
         "ptc": ev_partial_tool_call,
+        "ptr": ev_partial_tool_resp,
         "f1": _make_text_event("Turn 1 delta.", partial=False),
         "tc": ev_tool_call,
+        "tr": ev_tool_resp,
         "p3": _make_text_event("Turn 2 ", partial=True),
         "ft": _make_text_event("internal thought", partial=False, thought=True),
         "f3": _make_text_event("Turn 3 final.", partial=False),
@@ -520,7 +560,7 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
 
     async def mock_async_stream(**kwargs):
         assert kwargs.get("run_config") == {"streaming_mode": "sse"}
-        for eid in ("p1", "p2", "ptc", "f1", "tc", "p3", "ft", "f3"):
+        for eid in ("p1", "p2", "sd", "ptc", "ptr", "f1", "tc", "tr", "p3", "ft", "f3"):
             yield {"id": eid}
 
     mock_engine.async_create_session = mock_async_create_session
@@ -540,6 +580,7 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
             assert response.status_code == 200
             text_chunks = []
             tool_call_logs = []
+            tool_resp_logs = []
             for line in response.text.splitlines():
                 if line.startswith("data: "):
                     payload = json.loads(line[len("data: ") :])
@@ -547,8 +588,11 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
                         text_chunks.append(payload["text"])
                     if "reasoning" in payload and "Tool Call: Invoking" in payload["reasoning"]:
                         tool_call_logs.append(payload["reasoning"])
+                    if "reasoning" in payload and "Tool Complete:" in payload["reasoning"]:
+                        tool_resp_logs.append(payload["reasoning"])
             assert text_chunks == ["Turn 1 ", "delta.", "Turn 2 ", "Turn 3 final."]
             assert len(tool_call_logs) == 1
+            assert len(tool_resp_logs) == 1
     finally:
         AppState.reset_remote_agent_engine()
         AppState.remote_sessions.clear()

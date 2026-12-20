@@ -240,7 +240,7 @@ We selected the **Coordinator and Dispatcher** pattern as the core layout, with 
 
 ![FinSavant Multi-Agent Collaborative Architecture](./images/illustrated_agent_architecture.png)
 
-* **`FinOpsCoordinator` (Root)**: Acts as the conversation router, utilising `gemini-helium` (`LOW`) for low routing and delegation latency with `use_interactions_api=True`. Exposes no direct tools but routes prompts via auto-generated delegation tools.
+* **`FinOpsCoordinator` (Root)**: Acts as the conversation router, utilising `gemini-helium` (`MINIMAL`) for low routing and delegation latency with `use_interactions_api=True`. Exposes no direct tools but routes prompts via auto-generated delegation tools.
 * **`BillingExplorer` (Mode: `task`)**: Specialised in spend queries, running on `gemini-4-neon` (`MEDIUM`) to query SQL safely, calculate costs, and output exact A2UI cost explorer/dashboard payloads.
 * **`InfrastructureAuditor` (Mode: `task`)**: Specialised in scanning unattached disks or idle IPs and retrieving live CAI asset metadata, running on `gemini-4-neon` (`MEDIUM`).
 * **`CloudAdvisor` (Mode: `task`)**: Specialised in live resource optimisation, running on `gemini-helium` (`LOW`) to rapidly and cheaply proxy prompts to the Gemini Cloud Assist MCP.

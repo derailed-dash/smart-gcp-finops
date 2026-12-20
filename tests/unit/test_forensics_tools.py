@@ -559,9 +559,16 @@ def test_get_spike_forensics_auto_detect_fails_closed_before_bq():
 
     with patch("finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql") as mock_bq:
         res = get_spike_forensics(date_str=None, tool_context=empty_ctx)
+        res_sentinel = get_spike_forensics(date_str="auto", tool_context=empty_ctx)
 
     assert res["primary_domain"] == "none"
     assert res["data_access_logs_status"] == "no_permitted_projects"
+    assert res["date"] == ""
+    assert res["previous_date"] == ""
+    assert res_sentinel["primary_domain"] == "none"
+    assert res_sentinel["data_access_logs_status"] == "no_permitted_projects"
+    assert res_sentinel["date"] == ""
+    assert res_sentinel["previous_date"] == ""
     mock_bq.assert_not_called()
 
 
