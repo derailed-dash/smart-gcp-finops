@@ -6,14 +6,22 @@ on:
       - main
     paths:
       - 'agent/**'
+      - 'bff/**'
+      - 'frontend/**'
       - 'data_ingestion/**'
       - 'tests/**'
       - 'deployment/**'
+      - 'pyproject.toml'
       - 'uv.lock'
+      - '.github/workflows/pr_checks.yaml'
 
 jobs:
   test:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    concurrency:
+      group: pr-checks-${{ github.ref }}
+      cancel-in-progress: true
     permissions:
       contents: 'read'
       id-token: 'write'
@@ -26,11 +34,11 @@ jobs:
       BILLING_EXPORT_DATASET: ${{ vars.BILLING_EXPORT_DATASET }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         
       - id: 'auth'
         name: 'Authenticate to Google Cloud'
-        uses: 'google-github-actions/auth@v3'
+        uses: 'google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77' # v3
         with:
           workload_identity_provider: 'projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}'
           service_account: '${{ secrets.GCP_SERVICE_ACCOUNT }}'
@@ -39,14 +47,18 @@ jobs:
 
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
-      - name: Install uv and dependencies
-        run: |
-          pip install uv==0.11.16
-          uv sync --locked
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --locked
 
       - name: Run unit tests
         run: uv run pytest tests/unit
