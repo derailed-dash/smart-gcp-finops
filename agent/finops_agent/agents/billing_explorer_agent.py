@@ -90,12 +90,16 @@ billing_explorer = Agent(
     model=ConfiguredGemini(
         model=settings.model,
         retry_options=types.HttpRetryOptions(attempts=3),
-        # Workaround for upstream google-adk 2.17.1 bug: _get_current_turn_contents()
-        # returns [] on turn 2+ for mode="task" subagents when previous_interaction_id
-        # is set inside an isolation_scope, dropping all tool responses.
+        # TODO(derailed-dash): Re-enable once upstream google-adk fixes the 2.17.1
+        # _get_current_turn_contents() + isolation_scope bug (google/adk-python#8644)
+        # that drops tool responses on turn 2+ for mode="task" subagents.
+        # See docs/UPGRADING-GEMINI-AND-INTERACTIONS.md.
         use_interactions_api=False,
     ),
-    generate_content_config=build_thinking_generate_content_config(settings.model_thinking_level),
+    generate_content_config=build_thinking_generate_content_config(
+        settings.model_thinking_level,
+        default=types.ThinkingLevel.MEDIUM,
+    ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + BILLING_EXPLORER_INSTRUCTION,
     tools=[
         get_today_top_services_and_usage,

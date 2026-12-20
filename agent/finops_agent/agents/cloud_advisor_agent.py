@@ -38,9 +38,10 @@ cloud_advisor = Agent(
     model=ConfiguredGemini(
         model=settings.fast_model,
         retry_options=types.HttpRetryOptions(attempts=3),
-        # Workaround for upstream google-adk 2.17.1 bug: _get_current_turn_contents()
-        # returns [] on turn 2+ for mode="task" subagents when previous_interaction_id
-        # is set inside an isolation_scope, dropping all tool responses.
+        # TODO(derailed-dash): Re-enable once upstream google-adk fixes the 2.17.1
+        # _get_current_turn_contents() + isolation_scope bug (google/adk-python#8644)
+        # that drops tool responses on turn 2+ for mode="task" subagents.
+        # See docs/UPGRADING-GEMINI-AND-INTERACTIONS.md.
         use_interactions_api=False,
     ),
     generate_content_config=build_thinking_generate_content_config(

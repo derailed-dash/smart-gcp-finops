@@ -145,7 +145,7 @@ Cached Queries List:
                 "thinking_level": resolve_thinking_level(
                     settings.fast_model_thinking_level
                 ).value.lower(),
-                "max_output_tokens": 1024,
+                "max_output_tokens": 2048,
             },
         )
 
@@ -685,7 +685,7 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
     final_cleaned = []
     current_user_ev = None
     consolidated_call_ids: set[str] = set()
-    consolidated_names: set[str] = set()
+    consolidated_unkeyed_names: set[str] = set()
 
     for ev in cleaned_events:
         # Keep track of the latest user prompt (not a tool response)
@@ -737,8 +737,8 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 for call_id, subagent_name, resp_data in matched_subagent_resps:
                     if call_id:
                         consolidated_call_ids.add(call_id)
-                    if subagent_name:
-                        consolidated_names.add(subagent_name)
+                    elif subagent_name:
+                        consolidated_unkeyed_names.add(subagent_name)
                     if isinstance(resp_data, dict):
                         result_text = (
                             resp_data.get("task_result")
@@ -768,7 +768,7 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
 
     # Remove orphaned root_agent function_call events whose matching responses were
     # consolidated into current_user_ev, so events[-1] is the consolidated user event.
-    if consolidated_call_ids or consolidated_names:
+    if consolidated_call_ids or consolidated_unkeyed_names:
         pruned_cleaned = []
         for ev in final_cleaned:
             if getattr(ev, "author", None) == "root_agent":
@@ -787,8 +787,12 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                     all_consolidated = all(
                         (
                             c.id in consolidated_call_ids
+                            or (
+                                not consolidated_call_ids
+                                and getattr(c, "name", None) in consolidated_unkeyed_names
+                            )
                             if getattr(c, "id", None)
-                            else getattr(c, "name", None) in consolidated_names
+                            else getattr(c, "name", None) in consolidated_unkeyed_names
                         )
                         for c in calls
                     )

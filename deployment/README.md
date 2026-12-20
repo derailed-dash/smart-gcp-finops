@@ -245,7 +245,7 @@ To separate responsibilities and maintain security, the repository uses two dist
    - **Scope**: Includes infrastructure/deployment variables (like `REPO`, `GITHUB_TOKEN`, `SERVICE_SA_EMAIL`, `AGENT_RUNTIME_ID`), plus local/unified runtime variables.
    - **Status**: Kept in sync with root `.env.enc` via `git-crypt`.
 
-2. **Agent `.env`** (Situated under [agent/.env](agent/.env)):
+2. **Agent `.env`** (Situated under [agent/.env](../agent/.env)):
    - **Purpose**: Configuration required strictly by the ADK agent runtime.
    - **Scope**: Contains only variables needed at runtime by the agent code (such as models, billing settings, logging levels, and telemetry). It is packaged with the agent during deployment.
    - **Platform Restrictions**: Note that the Gemini Enterprise Agent Runtime strictly forbids certain platform-reserved variables (like `GOOGLE_CLOUD_PROJECT`) from being set in the environment payload. The deployment tools automatically filter these out when deploying to the Agent Runtime.

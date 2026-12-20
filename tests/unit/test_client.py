@@ -53,6 +53,10 @@ def test_resolve_thinking_level_valid_and_fallback():
     assert resolve_thinking_level("HIGH") == types.ThinkingLevel.HIGH
     assert resolve_thinking_level("THINKING_LEVEL_UNSPECIFIED") == types.ThinkingLevel.LOW
     assert resolve_thinking_level("BOGUS") == types.ThinkingLevel.LOW
+    assert resolve_thinking_level("") == types.ThinkingLevel.LOW
+    assert (
+        resolve_thinking_level("", default=types.ThinkingLevel.MEDIUM) == types.ThinkingLevel.MEDIUM
+    )
 
     cfg = build_thinking_generate_content_config(" medium ")
     assert cfg.thinking_config is not None
@@ -61,3 +65,9 @@ def test_resolve_thinking_level_valid_and_fallback():
     fallback_cfg = build_thinking_generate_content_config("invalid")
     assert fallback_cfg.thinking_config is not None
     assert fallback_cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+    medium_fallback_cfg = build_thinking_generate_content_config(
+        "", default=types.ThinkingLevel.MEDIUM
+    )
+    assert medium_fallback_cfg.thinking_config is not None
+    assert medium_fallback_cfg.thinking_config.thinking_level == types.ThinkingLevel.MEDIUM

@@ -437,3 +437,72 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
     text_multi = resp_multi.content.parts[0].text
     assert billing_block in text_multi
     assert infra_block in text_multi
+
+    # Asymmetric ID case A: FC has an id while FR has id=None -> still pruned cleanly
+    user_a = MagicMock()
+    user_a.author = "user"
+    user_a.role = "user"
+    user_a.content = types.Content(role="user", parts=[types.Part(text="Check spend")])
+    user_a.get_function_calls.return_value = []
+    user_a.get_function_responses.return_value = []
+
+    fc_with_id = MagicMock()
+    fc_with_id.id = "call-1"
+    fc_with_id.name = "billing_explorer"
+    fc_ev_a = MagicMock()
+    fc_ev_a.author = "root_agent"
+    fc_ev_a.role = "model"
+    fc_ev_a.content = types.Content(role="model", parts=[])
+    fc_ev_a.get_function_calls.return_value = [fc_with_id]
+    fc_ev_a.get_function_responses.return_value = []
+
+    fr_without_id = MagicMock()
+    fr_without_id.id = None
+    fr_without_id.name = "billing_explorer"
+    fr_without_id.response = {"result": billing_block}
+    resp_ev_a = MagicMock()
+    resp_ev_a.author = "user"
+    resp_ev_a.role = "user"
+    resp_ev_a.content = types.Content(role="user", parts=[])
+    resp_ev_a.get_function_calls.return_value = []
+    resp_ev_a.get_function_responses.return_value = [fr_without_id]
+
+    ctx_asym_a = MagicMock(spec=CallbackContext)
+    ctx_asym_a.agent_name = "root_agent"
+    ctx_asym_a.user_id = "test-user@example.com"
+    ctx_asym_a.state = {"allowed_projects": ["proj-1"]}
+    ctx_asym_a.session = MagicMock(id="sess-asym-a", events=[user_a, fc_ev_a, resp_ev_a])
+    await before_agent_clean_history(ctx_asym_a)
+    assert len(ctx_asym_a.session.events) == 1
+    assert ctx_asym_a.session.events[0].author == "user"
+
+    # Asymmetric ID case B: FR has id="call-1"; unrelated un-ID'd FC with same name MUST stay
+    unrelated_fc = MagicMock()
+    unrelated_fc.id = None
+    unrelated_fc.name = "billing_explorer"
+    fc_ev_b = MagicMock()
+    fc_ev_b.author = "root_agent"
+    fc_ev_b.role = "model"
+    fc_ev_b.content = types.Content(role="model", parts=[])
+    fc_ev_b.get_function_calls.return_value = [unrelated_fc]
+    fc_ev_b.get_function_responses.return_value = []
+
+    fr_with_id = MagicMock()
+    fr_with_id.id = "call-1"
+    fr_with_id.name = "billing_explorer"
+    fr_with_id.response = {"result": billing_block}
+    resp_ev_b = MagicMock()
+    resp_ev_b.author = "user"
+    resp_ev_b.role = "user"
+    resp_ev_b.content = types.Content(role="user", parts=[])
+    resp_ev_b.get_function_calls.return_value = []
+    resp_ev_b.get_function_responses.return_value = [fr_with_id]
+
+    ctx_asym_b = MagicMock(spec=CallbackContext)
+    ctx_asym_b.agent_name = "root_agent"
+    ctx_asym_b.user_id = "test-user@example.com"
+    ctx_asym_b.state = {"allowed_projects": ["proj-1"]}
+    ctx_asym_b.session = MagicMock(id="sess-asym-b", events=[user_a, fc_ev_b, resp_ev_b])
+    await before_agent_clean_history(ctx_asym_b)
+    assert len(ctx_asym_b.session.events) == 2
+    assert ctx_asym_b.session.events[1] is fc_ev_b

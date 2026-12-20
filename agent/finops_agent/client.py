@@ -54,8 +54,11 @@ class ConfiguredGemini(Gemini):
         return genai_client
 
 
-def resolve_thinking_level(level_name: str) -> types.ThinkingLevel:
-    """Normalises and validates a ThinkingLevel name, falling back to LOW."""
+def resolve_thinking_level(
+    level_name: str,
+    default: types.ThinkingLevel = types.ThinkingLevel.LOW,
+) -> types.ThinkingLevel:
+    """Normalises and validates a ThinkingLevel name, falling back to default."""
     normalised = level_name.strip().upper()
     level = getattr(types.ThinkingLevel, normalised, None)
     if (
@@ -63,16 +66,23 @@ def resolve_thinking_level(level_name: str) -> types.ThinkingLevel:
         or level == types.ThinkingLevel.THINKING_LEVEL_UNSPECIFIED
     ):
         logger.warning(
-            "Invalid thinking level '%s'; falling back to ThinkingLevel.LOW.", level_name
+            "Invalid thinking level '%s'; falling back to ThinkingLevel.%s.",
+            level_name,
+            default.name,
         )
-        return types.ThinkingLevel.LOW
+        return default
     return level
 
 
-def build_thinking_generate_content_config(level_name: str) -> types.GenerateContentConfig:
+def build_thinking_generate_content_config(
+    level_name: str,
+    default: types.ThinkingLevel = types.ThinkingLevel.LOW,
+) -> types.GenerateContentConfig:
     """Builds a GenerateContentConfig carrying the requested ThinkingLevel."""
     return types.GenerateContentConfig(
-        thinking_config=types.ThinkingConfig(thinking_level=resolve_thinking_level(level_name)),
+        thinking_config=types.ThinkingConfig(
+            thinking_level=resolve_thinking_level(level_name, default=default)
+        ),
     )
 
 

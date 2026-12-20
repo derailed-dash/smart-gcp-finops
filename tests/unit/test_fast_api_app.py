@@ -314,3 +314,37 @@ def test_app_state_remote_sessions_bounded_eviction():
     finally:
         AppState.MAX_REMOTE_SESSIONS = original_cap
         AppState.remote_sessions.clear()
+
+
+def test_chat_stream_filters_thought_parts():
+    """Verify internal reasoning parts (thought=True) are excluded from /api/chat/stream SSE output."""
+    from unittest.mock import MagicMock
+
+    from google.genai import types
+
+    mock_event = MagicMock()
+    mock_event.content = types.Content(
+        role="model",
+        parts=[
+            types.Part(text="internal reasoning", thought=True),
+            types.Part(text="Visible FinOps answer"),
+        ],
+    )
+    mock_event.partial = False
+    mock_event.turn_complete = True
+    mock_event.is_final_response.return_value = True
+
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = [mock_event]
+
+    old_runner = getattr(app.state, "runner", None)
+    app.state.runner = mock_runner
+    try:
+        with patch.dict("os.environ", {}, clear=True):
+            response = client.post("/api/chat/stream", json={"message": "hello"})
+            assert response.status_code == 200
+            assert "Visible FinOps answer" in response.text
+            assert "internal reasoning" not in response.text
+    finally:
+        if old_runner is not None:
+            app.state.runner = old_runner
