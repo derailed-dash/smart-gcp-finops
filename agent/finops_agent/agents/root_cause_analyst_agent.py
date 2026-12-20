@@ -16,7 +16,11 @@ from finops_agent.app_utils.tools import (
     set_session_value,
 )
 from finops_agent.app_utils.typing import TaskOutput
-from finops_agent.client import ConfiguredGemini, resource_table_id
+from finops_agent.client import (
+    ConfiguredGemini,
+    build_thinking_generate_content_config,
+    resource_table_id,
+)
 from finops_agent.config import settings
 
 ROOT_CAUSE_ANALYST_INSTRUCTION = f"""You are the RootCauseAnalyst subagent.
@@ -50,7 +54,15 @@ root_cause_analyst = Agent(
     model=ConfiguredGemini(
         model=settings.model,
         retry_options=types.HttpRetryOptions(attempts=3),
+        # TODO(derailed-dash): Re-enable once upstream google-adk fixes the 2.17.1
+        # _get_current_turn_contents() + isolation_scope bug (google/adk-python#8644)
+        # that drops tool responses on turn 2+ for mode="task" subagents.
+        # See docs/UPGRADING-GEMINI-AND-INTERACTIONS.md.
         use_interactions_api=False,
+    ),
+    generate_content_config=build_thinking_generate_content_config(
+        settings.model_thinking_level,
+        default=types.ThinkingLevel.MEDIUM,
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + ROOT_CAUSE_ANALYST_INSTRUCTION,
     tools=[

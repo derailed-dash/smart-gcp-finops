@@ -517,7 +517,11 @@ async def chat_stream(request: Request):
                 if not has_subagent_call:
                     parts = event.content.parts if hasattr(event.content, "parts") else []
                     text_chunk = "".join(
-                        part.text for part in parts if hasattr(part, "text") and part.text
+                        part.text
+                        for part in parts
+                        if hasattr(part, "text")
+                        and part.text
+                        and getattr(part, "thought", False) is not True
                     )
                     if text_chunk:
                         if is_partial:

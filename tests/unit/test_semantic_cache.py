@@ -73,15 +73,16 @@ async def test_semantic_cache_hit():
     )
 
     mock_response = MagicMock()
-    mock_response.text = "what is the billing trend?"
+    mock_response.output_text = "what is the billing trend?"
 
     mock_client = MagicMock()
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
 
-        mock_client.models.generate_content.assert_called_once()
+        mock_client.interactions.create.assert_called_once()
+        assert mock_client.interactions.create.call_args.kwargs["store"] is False
         assert ctx.state.get("cached_agent_response") == "Cached response text"
 
 
@@ -103,10 +104,10 @@ async def test_semantic_cache_miss():
     )
 
     mock_response = MagicMock()
-    mock_response.text = "NONE"
+    mock_response.output_text = "NONE"
 
     mock_client = MagicMock()
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
@@ -155,7 +156,7 @@ async def test_fast_local_cache_hit():
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
 
-        mock_client.models.generate_content.assert_not_called()
+        mock_client.interactions.create.assert_not_called()
         assert ctx.state.get("cached_agent_response") == "Cached response text"
 
 
@@ -188,7 +189,7 @@ async def test_semantic_cache_isolated_across_users():
         await before_agent_cache_lookup(ctx_other_user)
         await before_agent_cache_lookup(ctx_other_scope)
 
-        mock_client.models.generate_content.assert_not_called()
+        mock_client.interactions.create.assert_not_called()
         assert "cached_agent_response" not in ctx_other_user.state
         assert "cached_agent_response" not in ctx_other_scope.state
 
@@ -209,7 +210,7 @@ async def test_semantic_cache_skips_unauthenticated_and_zero_projects():
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(unauth_ctx)
         await before_agent_cache_lookup(zero_proj_ctx)
-        mock_client.models.generate_content.assert_not_called()
+        mock_client.interactions.create.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -230,7 +231,7 @@ async def test_semantic_cache_handles_llm_exception_gracefully():
     )
 
     mock_client = MagicMock()
-    mock_client.models.generate_content.side_effect = RuntimeError("API unavailable")
+    mock_client.interactions.create.side_effect = RuntimeError("API unavailable")
 
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
@@ -299,9 +300,9 @@ async def test_semantic_cache_clears_stale_response_on_next_turn_miss():
     turn_ctx.session.events.append(turn2_event)
 
     mock_response = MagicMock()
-    mock_response.text = "NONE"
+    mock_response.output_text = "NONE"
     mock_client = MagicMock()
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.interactions.create.return_value = mock_response
 
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(turn_ctx)
@@ -321,5 +322,33 @@ async def test_semantic_cache_skips_none_allowed_projects():
     mock_client = MagicMock()
     with patch("finops_agent.agent.genai_client", mock_client):
         await before_agent_cache_lookup(ctx)
-        mock_client.models.generate_content.assert_not_called()
+        mock_client.interactions.create.assert_not_called()
     assert ctx.state.get("cached_agent_response") is None
+
+
+@pytest.mark.asyncio
+async def test_after_agent_save_cache_filters_thought_parts():
+    """Verify internal reasoning parts (thought=True) are never stored in the query cache."""
+    ctx = _make_ctx(
+        "explain my spend",
+        user_id="user-a@example.com",
+        allowed_projects=["proj-1"],
+    )
+    thought_event = MagicMock(spec=Event)
+    thought_event.role = "model"
+    thought_event.content = Content(
+        role="model",
+        parts=[
+            Part(text="internal thinking...", thought=True),
+            Part(text="Your total spend is £100."),
+        ],
+    )
+    ctx.session.events.append(thought_event)
+
+    await after_agent_save_cache(ctx)
+
+    matching_keys = [k for k in _AGENT_QUERY_CACHE if k.endswith("::explain my spend")]
+    assert len(matching_keys) == 1
+    _, saved_text = _AGENT_QUERY_CACHE[matching_keys[0]]
+    assert saved_text == "Your total spend is £100."
+    assert "internal thinking" not in saved_text

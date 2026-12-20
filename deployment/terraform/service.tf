@@ -99,6 +99,16 @@ resource "google_cloud_run_v2_service" "app" {
       }
 
       env {
+        name  = "MODEL_THINKING_LEVEL"
+        value = lookup(local.env_map, "MODEL_THINKING_LEVEL", var.model_thinking_level)
+      }
+
+      env {
+        name  = "FAST_MODEL_THINKING_LEVEL"
+        value = lookup(local.env_map, "FAST_MODEL_THINKING_LEVEL", var.fast_model_thinking_level)
+      }
+
+      env {
         name  = "GOOGLE_CLOUD_ORGANIZATION"
         value = lookup(local.env_map, "GOOGLE_CLOUD_ORGANIZATION", var.google_cloud_organization_id)
       }
@@ -238,6 +248,16 @@ resource "google_vertex_ai_reasoning_engine" "agent_engine" {
       env {
         name  = "FAST_MODEL"
         value = lookup(local.env_map, "FAST_MODEL", var.fast_model)
+      }
+
+      env {
+        name  = "MODEL_THINKING_LEVEL"
+        value = lookup(local.env_map, "MODEL_THINKING_LEVEL", var.model_thinking_level)
+      }
+
+      env {
+        name  = "FAST_MODEL_THINKING_LEVEL"
+        value = lookup(local.env_map, "FAST_MODEL_THINKING_LEVEL", var.fast_model_thinking_level)
       }
 
       env {

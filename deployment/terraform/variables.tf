@@ -192,6 +192,28 @@ variable "fast_model" {
   description = "The fast/lite Gemini model to use for semantic checks and routing"
 }
 
+variable "model_thinking_level" {
+  type        = string
+  description = "Thinking level for the primary reasoning model (e.g., LOW, MEDIUM, HIGH)"
+  default     = "MEDIUM"
+
+  validation {
+    condition     = contains(["MINIMAL", "LOW", "MEDIUM", "HIGH"], upper(var.model_thinking_level))
+    error_message = "model_thinking_level must be one of: MINIMAL, LOW, MEDIUM, HIGH."
+  }
+}
+
+variable "fast_model_thinking_level" {
+  type        = string
+  description = "Thinking level for the fast routing/cache model (e.g., MINIMAL, LOW, MEDIUM)"
+  default     = "LOW"
+
+  validation {
+    condition     = contains(["MINIMAL", "LOW", "MEDIUM", "HIGH"], upper(var.fast_model_thinking_level))
+    error_message = "fast_model_thinking_level must be one of: MINIMAL, LOW, MEDIUM, HIGH."
+  }
+}
+
 variable "google_cloud_region" {
   type        = string
   description = "The Google Cloud region to use for model APIs"

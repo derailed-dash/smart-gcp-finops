@@ -121,6 +121,7 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
 
     try:
         from finops_agent.agent import genai_client
+        from finops_agent.client import resolve_thinking_level
 
         client = genai_client
 
@@ -136,12 +137,19 @@ User Query: "{user_query}"
 Cached Queries List:
 {chr(10).join(f"- {q}" for q in active_queries)}
 """
-        response = client.models.generate_content(
+        interaction = client.interactions.create(
             model=settings.fast_model,
-            contents=prompt,
+            input=prompt,
+            store=False,
+            generation_config={
+                "thinking_level": resolve_thinking_level(
+                    settings.fast_model_thinking_level
+                ).value.lower(),
+                "max_output_tokens": 4096,
+            },
         )
 
-        matched_query = response.text.strip() if response.text else "NONE"
+        matched_query = interaction.output_text.strip() if interaction.output_text else "NONE"
         matched_query = matched_query.strip("`'\" \n\r")
         matched_full_key = active_queries.get(matched_query)
         cached_text = None
@@ -482,7 +490,9 @@ async def after_agent_save_cache(
                     final_text = "".join(
                         part.text
                         for part in event.content.parts
-                        if hasattr(part, "text") and part.text
+                        if hasattr(part, "text")
+                        and part.text
+                        and getattr(part, "thought", False) is not True
                     )
                     break
 
@@ -674,6 +684,8 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
     # to maintain strict alternating roles (user -> model -> user).
     final_cleaned = []
     current_user_ev = None
+    consolidated_call_ids: set[str] = set()
+    consolidated_unkeyed_names: set[str] = set()
 
     for ev in cleaned_events:
         # Keep track of the latest user prompt (not a tool response)
@@ -693,7 +705,10 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
                 calls = [p.function_call for p in ev.content.parts if p.function_call]
             has_text = False
             if ev.content and ev.content.parts:
-                has_text = any(p.text and p.text.strip() for p in ev.content.parts)
+                has_text = any(
+                    p.text and p.text.strip() and getattr(p, "thought", False) is not True
+                    for p in ev.content.parts
+                )
             if not calls and not has_text:
                 logger.debug("Stripped empty root_agent model event from history.")
                 continue
@@ -706,7 +721,11 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
             resps = [p.function_response for p in ev.content.parts if p.function_response]
 
         matched_subagent_resps = [
-            (getattr(resp, "name", None), getattr(resp, "response", {}))
+            (
+                getattr(resp, "id", None),
+                getattr(resp, "name", None),
+                getattr(resp, "response", {}),
+            )
             for resp in resps
             if getattr(resp, "name", None) in subagent_names
         ]
@@ -715,7 +734,11 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
             if current_user_ev and current_user_ev.content:
                 if not current_user_ev.content.parts:
                     current_user_ev.content.parts = []
-                for subagent_name, resp_data in matched_subagent_resps:
+                for call_id, subagent_name, resp_data in matched_subagent_resps:
+                    if call_id:
+                        consolidated_call_ids.add(call_id)
+                    elif subagent_name:
+                        consolidated_unkeyed_names.add(subagent_name)
                     if isinstance(resp_data, dict):
                         result_text = (
                             resp_data.get("task_result")
@@ -742,5 +765,43 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
             continue
 
         final_cleaned.append(ev)
+
+    # Remove orphaned root_agent function_call events whose matching responses were
+    # consolidated into current_user_ev, so events[-1] is the consolidated user event.
+    if consolidated_call_ids or consolidated_unkeyed_names:
+        pruned_cleaned = []
+        for ev in final_cleaned:
+            if getattr(ev, "author", None) == "root_agent":
+                calls = ev.get_function_calls() if hasattr(ev, "get_function_calls") else []
+                if not calls and ev.content and ev.content.parts:
+                    calls = [p.function_call for p in ev.content.parts if p.function_call]
+                has_text = bool(
+                    ev.content
+                    and ev.content.parts
+                    and any(
+                        p.text and p.text.strip() and getattr(p, "thought", False) is not True
+                        for p in ev.content.parts
+                    )
+                )
+                if calls and not has_text:
+                    all_consolidated = all(
+                        (
+                            c.id in consolidated_call_ids
+                            or (
+                                not consolidated_call_ids
+                                and getattr(c, "name", None) in consolidated_unkeyed_names
+                            )
+                            if getattr(c, "id", None)
+                            else getattr(c, "name", None) in consolidated_unkeyed_names
+                        )
+                        for c in calls
+                    )
+                    if all_consolidated:
+                        logger.debug(
+                            "Stripped consolidated root_agent function_call event from history."
+                        )
+                        continue
+            pruned_cleaned.append(ev)
+        final_cleaned = pruned_cleaned
 
     ctx.session.events = final_cleaned

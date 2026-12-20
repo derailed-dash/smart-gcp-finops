@@ -93,16 +93,18 @@ For local development and container runtime, configuration is driven by variable
 | `GOOGLE_CLOUD_PROJECT` | Deployment Target | The Google Cloud project ID hosting the active app runtime (e.g., staging project during local dev). |
 | `CICD_PROJECT_ID` | CI/CD Infrastructure | The project ID hosting the CI/CD resources (Artifact Registry, WIF). |
 | `GOOGLE_CLOUD_REGION` | Infrastructure Region | The default region where Cloud Run and other regional services are deployed (e.g., `europe-west1`). |
-| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Enterprise Agent Platform | The Gemini Enterprise Agent Platform API endpoint location. Should generally be set to `global` to support general-use models like `gemini-3.6-flash`, as regional endpoints like `europe-west1` do not host them. |
+| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Platform | The Gemini Platform API endpoint location. Should generally be set to `global` to support general-use models like `gemini-4-neon` and `gemini-helium`, as regional endpoints like `europe-west1` do not host them. |
 | `GOOGLE_CLOUD_BILLING_ACCOUNT` | Billing Scope | The target GCP Billing Account ID being audited (formatted as `XXXXXX-XXXXXX-XXXXXX`). |
 | `GOOGLE_CLOUD_BILLING_LOCATION` | Billing / BigQuery | The geographic location of the BigQuery billing export dataset (e.g. `europe-west4`). |
 | `GOOGLE_CLOUD_BILLING_PROJECT` | Billing Project | The ID of the project hosting the BigQuery billing export dataset (for query execution and data viewing). |
 | `BILLING_EXPORT_DATASET` | Billing Dataset | The name of the BigQuery dataset where Google Cloud billing logs are exported. |
 | `SERVICE_SA` | Security / Identity | Prefix name of the custom application service account (e.g., `smart-gcp-finops-app`). |
 | `SERVICE_SA_EMAIL` | Security / Identity | The full email address of the application service account. |
-| `GOOGLE_GENAI_USE_VERTEXAI` | GenAI Backend | Boolean flag (`True`/`False`) indicating whether to authenticate using Gemini Enterprise Agent Platform IAM instead of raw Gemini API keys. |
-| `MODEL` | GenAI Reasoning | The primary model ID used by the ADK agent for cost analysis (e.g., `gemini-3.6-flash`). |
-| `FAST_MODEL` | GenAI Caching / Routing | The lite model ID used for semantic caching and request classification (e.g., `gemini-3.5-flash-lite`). |
+| `GOOGLE_GENAI_USE_VERTEXAI` | GenAI Backend | Boolean flag (`True`/`False`) indicating whether to authenticate using Gemini Platform IAM instead of raw Gemini API keys. |
+| `MODEL` | GenAI Reasoning | The primary model ID used by the ADK agent for cost analysis (e.g., `gemini-4-neon`). |
+| `FAST_MODEL` | GenAI Caching / Routing | The fast model ID used for semantic caching and request routing (e.g., `gemini-helium`). |
+| `MODEL_THINKING_LEVEL` | GenAI Reasoning | Thinking level for `MODEL` (e.g., `LOW`, `MEDIUM`, `HIGH`; default `MEDIUM`). |
+| `FAST_MODEL_THINKING_LEVEL` | GenAI Caching / Routing | Thinking level for `FAST_MODEL` (e.g., `MINIMAL`, `LOW`, `MEDIUM`; default `LOW`). |
 | `GOOGLE_CLOUD_ORGANIZATION` | Infrastructure Scope | (Optional) The numeric ID of the Google Cloud Organization to enable Org-wide Cloud Asset searches. |
 | `LOCAL_DEVELOPER_EMAIL` | Local Scoping / Testing | **Required**. The email address of the developer (e.g. `developer@example.com`) used to look up and filter project access permissions when running locally. |
 | `OTEL_TO_CLOUD` | Telemetry / Tracing | Set to `true` to export OpenTelemetry traces to Google Cloud Trace. |
@@ -198,10 +200,12 @@ The agent and infrastructure are configured using variables in `deployment/terra
 | `google_cloud_billing_project` | The project ID hosting the BigQuery billing dataset (e.g., `finops-admin-123456`). |
 | `billing_export_dataset` | The name of the dataset containing the billing data (e.g., `all_billing_data`). |
 | `google_cloud_organization_id` | (Required) The numeric ID of your Google Cloud Organization. If you do not use an organization, you must set this to an empty string (`""`) in your `env.tfvars` to satisfy Terraform variable validation. |
-| `google_genai_use_vertexai` | Whether to use Gemini Enterprise Agent Platform for Gemini (default: `true`). |
-| `google_cloud_location` | The location for Gemini Enterprise Agent Platform API endpoint calls. Should generally be set to `global` because `gemini-3.6-flash` is not offered in many regions as regional endpoints. |
-| `model` | The primary model used for reasoning (default: `gemini-3.6-flash`). |
-| `fast_model` | The model used for quick caching/semantic routing (default: `gemini-3.5-flash-lite`). |
+| `google_genai_use_vertexai` | Whether to use Gemini Platform for Gemini (default: `true`). |
+| `google_cloud_location` | The location for Gemini Platform API endpoint calls. Should generally be set to `global` because `gemini-4-neon` and `gemini-helium` are not offered on regional endpoints like `europe-west1`. |
+| `model` | The primary model used for reasoning (default: `gemini-4-neon`). |
+| `fast_model` | The fast model used for semantic caching and routing (default: `gemini-helium`). |
+| `model_thinking_level` | Thinking level for `model` (default: `MEDIUM`). |
+| `fast_model_thinking_level` | Thinking level for `fast_model` (default: `LOW`). |
 | `cloud_run_staging_min_instances` / `cloud_run_prod_min_instances` | Minimum scaling count for Cloud Run (e.g., `0`). |
 | `cloud_run_staging_max_instances` / `cloud_run_prod_max_instances` | Maximum scaling count for Cloud Run (e.g., `1` for dev, `10` for prod). |
 | `agent_runtime_staging_min_instances` / `agent_runtime_prod_min_instances` | Minimum scaling count for Gemini Enterprise Agent Runtime (e.g., `0`). |
@@ -241,7 +245,7 @@ To separate responsibilities and maintain security, the repository uses two dist
    - **Scope**: Includes infrastructure/deployment variables (like `REPO`, `GITHUB_TOKEN`, `SERVICE_SA_EMAIL`, `AGENT_RUNTIME_ID`), plus local/unified runtime variables.
    - **Status**: Kept in sync with root `.env.enc` via `git-crypt`.
 
-2. **Agent `.env`** (Situated under [agent/.env](file:///home/dazbo/localdev/smart-gcp-finops/agent/.env)):
+2. **Agent `.env`** (Situated under [agent/.env](../agent/.env)):
    - **Purpose**: Configuration required strictly by the ADK agent runtime.
    - **Scope**: Contains only variables needed at runtime by the agent code (such as models, billing settings, logging levels, and telemetry). It is packaged with the agent during deployment.
    - **Platform Restrictions**: Note that the Gemini Enterprise Agent Runtime strictly forbids certain platform-reserved variables (like `GOOGLE_CLOUD_PROJECT`) from being set in the environment payload. The deployment tools automatically filter these out when deploying to the Agent Runtime.
@@ -258,9 +262,11 @@ To separate responsibilities and maintain security, the repository uses two dist
 | `billing_export_dataset` | `vars.BILLING_EXPORT_DATASET` | `BILLING_EXPORT_DATASET` | BFF & Agent | Dataset name containing billing tables. |
 | `billing_account_id` | `vars.GOOGLE_CLOUD_BILLING_ACCOUNT` | `GOOGLE_CLOUD_BILLING_ACCOUNT` | BFF & Agent | Billing account ID to analyse. |
 | `google_cloud_organization_id` | `vars.GOOGLE_CLOUD_ORGANIZATION` | `GOOGLE_CLOUD_ORGANIZATION` | BFF & Agent | Numeric ID of the GCP Organisation. |
-| `google_genai_use_vertexai` | `vars.GOOGLE_GENAI_USE_VERTEXAI` | `GOOGLE_GENAI_USE_VERTEXAI` | BFF & Agent | Boolean flag to enable Gemini Enterprise Agent Platform connectivity. |
-| `model` | `vars.MODEL` | `MODEL` | BFF & Agent | Reasoning model (e.g. `gemini-3.6-flash`). |
-| `fast_model` | `vars.FAST_MODEL` | `FAST_MODEL` | BFF & Agent | Lite model (e.g. `gemini-3.5-flash-lite`). |
+| `google_genai_use_vertexai` | `vars.GOOGLE_GENAI_USE_VERTEXAI` | `GOOGLE_GENAI_USE_VERTEXAI` | BFF & Agent | Boolean flag to enable Gemini Platform connectivity. |
+| `model` | `vars.MODEL` | `MODEL` | BFF & Agent | Reasoning model (e.g. `gemini-4-neon`). |
+| `fast_model` | `vars.FAST_MODEL` | `FAST_MODEL` | BFF & Agent | Fast model (e.g. `gemini-helium`). |
+| `model_thinking_level` | `vars.MODEL_THINKING_LEVEL` | `MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `MODEL` (default `MEDIUM`). |
+| `fast_model_thinking_level` | `vars.FAST_MODEL_THINKING_LEVEL` | `FAST_MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `FAST_MODEL` (default `LOW`). |
 | `rca_cost_increase_threshold` | `vars.RCA_COST_INCREASE_THRESHOLD` | `RCA_COST_INCREASE_THRESHOLD` | BFF & Agent | Cost spike delta threshold (default `0.5` / £0.50) to filter background noise in RCA. |
 | `spend_analysis_daily_cost_threshold` | `vars.SPEND_ANALYSIS_DAILY_COST_THRESHOLD` | `SPEND_ANALYSIS_DAILY_COST_THRESHOLD` | BFF & Agent | Daily aggregated spend threshold (default `0.5` / £0.50) to filter negligible rows in spend analysis. |
 | `spend_analysis_period_cost_threshold` | `vars.SPEND_ANALYSIS_PERIOD_COST_THRESHOLD` | `SPEND_ANALYSIS_PERIOD_COST_THRESHOLD` | BFF & Agent | MTD/30-day aggregated spend threshold (default `2.0` / £2.00) to filter negligible rows in spend analysis. |
