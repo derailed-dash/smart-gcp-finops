@@ -13,7 +13,7 @@ Use the active MCP servers and skills rather than relying on pre-training:
   - `google-agents-cli-workflow`: Entrypoint for building, evaluating, deploying, and observing ADK agents.
   - `finding-google-skills`: Locate specialised Google Cloud / ADK catalog skills on demand.
   - `gemini-api-dev`: Current `google-genai` SDK patterns (Interactions API, thinking config, media, transcription).
-  - `tiered-rubric-loop`: 3-tier verification gate against [docs/RUBRIC.md](docs/RUBRIC.md) (`B1`–`B17`).
+  - `tiered-rubric-loop`: 3-tier verification gate against [docs/RUBRIC.md](docs/RUBRIC.md) (`B1`–`B18`).
 
 ## ADK + React UI Best Practices
 
@@ -30,9 +30,7 @@ Use the active MCP servers and skills rather than relying on pre-training:
 - [docs/spec_multiagent_split.md](docs/spec_multiagent_split.md) — Technical specification for the multi-agent split
 - [docs/DESIGN.md](docs/DESIGN.md) — UI design notes
 - [docs/testing.md](docs/testing.md) — Test strategy, summary, and instructions
-- [docs/RUBRIC.md](docs/RUBRIC.md) — Permanent 3-tier verification rubric (`B1`–`B17`) for `tiered-rubric-loop`
-- [docs/JOURNEY-RUBRIC-AND-EVALS.md](docs/JOURNEY-RUBRIC-AND-EVALS.md) — Journey log, ADK eval gotchas, verification receipts, and baseline eval scores (`make eval`, [tests/eval/evalsets/finops_scenarios.evalset.json](tests/eval/evalsets/finops_scenarios.evalset.json))
-- [docs/blog/README.md](docs/blog/README.md) — Planned multi-part blog series outline and notes
+- [docs/RUBRIC.md](docs/RUBRIC.md) — Permanent 3-tier verification rubric (`B1`–`B18`) for `tiered-rubric-loop`
 - [deployment/README.md](deployment/README.md) — Deployment and CI/CD documentation
 
 ## Essential Reading
@@ -58,4 +56,4 @@ Use the active MCP servers and skills rather than relying on pre-training:
 
 ## Blog
 
-Capture significant investigations, architecture notes, and lessons learned as you go under `docs/blog/` (outline and series structure in [docs/blog/README.md](docs/blog/README.md)). Draft in Dazbo's style — subtle, practical, and experience-led.
+FinSavant blog drafts and journey notes live in the separate `blogs-and-whitepapers` repository (rather than inside this codebase) so PR code reviews stay focused and lean. Draft in Dazbo's style — subtle, practical, and experience-led.
