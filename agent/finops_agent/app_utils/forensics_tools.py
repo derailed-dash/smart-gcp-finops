@@ -42,7 +42,10 @@ from finops_agent.app_utils.billing_common import (
     resolve_audit_log_service_id,
     resolve_spike_dates,
 )
-from finops_agent.app_utils.cache_utils import compute_project_scope_hash
+from finops_agent.app_utils.cache_utils import (
+    compute_project_scope_hash,
+    is_settled_billing_date,
+)
 from finops_agent.app_utils.serverless_forensics import (
     compute_unit_economics,
     get_top_bigquery_cost_jobs,
@@ -638,8 +641,7 @@ def get_spike_forensics(
         f"{(clean_service or 'all').lower().replace(' ', '_')}_{basis}"
     )
     global_cache_key = f"{compute_project_scope_hash(allowed_projects)}::{cache_key}"
-    today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
-    is_historical = date_formatted < today_utc
+    is_historical = is_settled_billing_date(date_formatted)
     now_ts = time.time()
     force_refresh = (
         bool(state.get("_force_refresh"))

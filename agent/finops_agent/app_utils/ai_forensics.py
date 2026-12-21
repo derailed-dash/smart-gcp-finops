@@ -37,7 +37,10 @@ from finops_agent.app_utils.billing_common import (
     parse_billing_labels,
     resolve_spike_dates,
 )
-from finops_agent.app_utils.cache_utils import compute_project_scope_hash
+from finops_agent.app_utils.cache_utils import (
+    compute_project_scope_hash,
+    is_settled_billing_date,
+)
 from finops_agent.app_utils.telemetry_probes import (
     _fold_monitoring_errors,
     _format_iso_utc,
@@ -397,9 +400,17 @@ def get_ai_spend_forensics(
 
     now_ts = time.time()
     state = getattr(tool_context, "state", None)
-    cache_key = (
-        f"ai_spend_forensics_{lookback}d_{date_str or 'window'}_{clean_project or 'all'}_{basis}"
-    )
+    date_formatted = ""
+    prev_date_formatted = ""
+    if date_str:
+        recent_spikes = (
+            state.get("recentSpikes")
+            if state is not None and not isinstance(state, MagicMock)
+            else None
+        )
+        date_formatted, prev_date_formatted = resolve_spike_dates(date_str, recent_spikes)
+    is_historical = bool(date_formatted and is_settled_billing_date(date_formatted))
+    cache_key = f"ai_spend_forensics_{lookback}d_{date_formatted or 'window'}_{clean_project or 'all'}_{basis}"
     global_cache_key = f"{compute_project_scope_hash(allowed_projects)}::{cache_key}"
     force_refresh = (
         bool(state.get("_force_refresh"))
@@ -409,9 +420,12 @@ def get_ai_spend_forensics(
     if not force_refresh and state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
-            if date_str:
+            if is_historical:
+                payload = (
+                    cached.get("payload") if isinstance(cached.get("payload"), dict) else cached
+                )
                 logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
-                return cached
+                return payload
             if (
                 isinstance(cached.get("payload"), dict)
                 and now_ts - float(cached.get("cached_at", 0.0)) < AI_FORENSICS_TTL_LIVE
@@ -432,7 +446,7 @@ def get_ai_spend_forensics(
             result_copy = copy.deepcopy(cached_payload)
             if state is not None and not isinstance(state, MagicMock):
                 state[cache_key] = (
-                    result_copy if date_str else {"cached_at": now_ts, "payload": result_copy}
+                    result_copy if is_historical else {"cached_at": now_ts, "payload": result_copy}
                 )
             logger.info(
                 f"[GLOBAL CACHE HIT] Reusing cross-session AI spend forensics '{cache_key}'."
@@ -440,15 +454,8 @@ def get_ai_spend_forensics(
             return result_copy
 
     now = datetime.now(UTC)
-    date_formatted = ""
     telemetry_window_capped_days: int | None = None
     if date_str:
-        recent_spikes = (
-            state.get("recentSpikes")
-            if state is not None and not isinstance(state, MagicMock)
-            else None
-        )
-        date_formatted, prev_date_formatted = resolve_spike_dates(date_str, recent_spikes)
         time_filter = (
             f"export_time >= TIMESTAMP('{prev_date_formatted}')\n"
             f"  AND export_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 3 DAY)\n"
@@ -589,19 +596,15 @@ LIMIT 100;
     if telemetry_window_capped_days is not None:
         result["telemetry_window_capped_days"] = telemetry_window_capped_days
 
+    write_ts = time.time()
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result if date_str else {"cached_at": now_ts, "payload": result}
+        state[cache_key] = result if is_historical else {"cached_at": write_ts, "payload": result}
         logger.info(f"[BLACKBOARD WRITE] Saved '{cache_key}' to session state.")
 
-    today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
-    ttl = (
-        AI_FORENSICS_TTL_HISTORICAL
-        if (date_str and date_formatted < today_utc)
-        else AI_FORENSICS_TTL_LIVE
-    )
+    ttl = AI_FORENSICS_TTL_HISTORICAL if is_historical else AI_FORENSICS_TTL_LIVE
     with _AI_FORENSICS_CACHE_LOCK:
         _AI_FORENSICS_CACHE.pop(global_cache_key, None)
-        _AI_FORENSICS_CACHE[global_cache_key] = (time.time() + ttl, copy.deepcopy(result))
+        _AI_FORENSICS_CACHE[global_cache_key] = (write_ts + ttl, copy.deepcopy(result))
         while len(_AI_FORENSICS_CACHE) > MAX_AI_FORENSICS_CACHE:
             _AI_FORENSICS_CACHE.pop(next(iter(_AI_FORENSICS_CACHE)))
 

@@ -738,3 +738,47 @@ async def test_agent_query_cache_is_bounded_with_lru_eviction():
     assert len(_AGENT_QUERY_CACHE) == MAX_AGENT_QUERY_CACHE
     assert f"{scope}::unique query 0" not in _AGENT_QUERY_CACHE
     assert f"{scope}::unique query {MAX_AGENT_QUERY_CACHE + 4}" in _AGENT_QUERY_CACHE
+
+
+def test_cache_utils_settlement_cutoff_word_boundaries_and_dedupe():
+    """Verify 2-day settlement cutoff, word-boundary keywords, security stripping, and dedupe."""
+    from datetime import UTC, datetime, timedelta
+
+    from finops_agent.app_utils.cache_utils import (
+        compute_project_scope_hash,
+        is_settled_billing_date,
+        resolve_query_cache_ttl,
+    )
+
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    two_days_ago = today - timedelta(days=2)
+
+    assert is_settled_billing_date(today) is False
+    assert is_settled_billing_date(yesterday) is False
+    assert is_settled_billing_date(two_days_ago) is True
+    assert is_settled_billing_date("not-a-date") is False
+
+    # Yesterday must remain on live TTL due to billing export lag
+    assert (
+        resolve_query_cache_ttl(
+            f"Why did costs spike on {yesterday.isoformat()}?",
+            live_ttl=300,
+            historical_ttl=3600,
+        )
+        == 300
+    )
+    # Word boundaries avoid false positives ('concurrent', 'deliver') and ignore security suffix
+    assert (
+        resolve_query_cache_ttl(
+            "Why did concurrent requests deliver a spike on 2020-01-15?\n\n"
+            "[SECURITY CONSTRAINT: proj-live-2099-01-01 current today]",
+            live_ttl=300,
+            historical_ttl=3600,
+        )
+        == 3600
+    )
+    # Duplicate project IDs hash identically
+    assert compute_project_scope_hash(["proj-a", "proj-a"]) == compute_project_scope_hash(
+        ["proj-a"]
+    )

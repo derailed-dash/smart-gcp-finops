@@ -749,6 +749,20 @@ def test_bff_chat_cache_hit_refresh_tenant_isolation_and_ttl():
             assert r_err1.status_code == 200
             assert r_err2.status_code == 200
             assert err_runner.run.call_count == 2
+
+        # Valid RCA mentioning "encountered an error" IS cached (only BFF fallback is skipped)
+        rca_runner = _make_runner("Your Cloud Run service encountered an error rate spike of 20%.")
+        app.state.runner = rca_runner
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-rca"]),
+        ):
+            r_rca1 = client.post("/api/chat/stream", json={"message": "rca error spike"})
+            r_rca2 = client.post("/api/chat/stream", json={"message": "rca error spike"})
+            assert r_rca1.status_code == 200
+            assert r_rca2.status_code == 200
+            assert '"cached": true' in r_rca2.text
+            assert rca_runner.run.call_count == 1
     finally:
         app.state.limiter.enabled = old_limiter_enabled
         if old_runner is not None:

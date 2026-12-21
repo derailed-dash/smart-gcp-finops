@@ -531,3 +531,55 @@ def test_ai_forensics_force_refresh_bypasses_blackboard_and_global_cache():
         ctx.state["_force_refresh"] = True
         get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx)
         assert mock_bq.call_count == 2
+
+
+def test_ai_forensics_live_date_blackboard_expires_and_uses_resolved_date_key():
+    """Verify live-date AI forensics blackboard entries wrap cached_at and expire after live TTL."""
+    import time
+    from datetime import UTC, datetime
+
+    from finops_agent.app_utils.ai_forensics import (
+        AI_FORENSICS_TTL_LIVE,
+        clear_ai_forensics_cache,
+        get_ai_spend_forensics,
+    )
+
+    today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
+    ctx = MagicMock()
+    ctx.state = {"allowed_projects": ["proj-ai"]}
+    mock_audit = {
+        "log_filter": "",
+        "findings": [],
+        "error_count": 0,
+        "anomaly_details": [],
+        "raw_entries_seen": 0,
+        "logging_failed": False,
+        "failed_projects": [],
+    }
+    with (
+        patch(
+            "finops_agent.app_utils.ai_forensics.execute_cached_bigquery_sql", return_value=[]
+        ) as mock_bq,
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_monitoring_window", return_value=[]
+        ),
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_audit_logs_window",
+            return_value=mock_audit,
+        ),
+    ):
+        get_ai_spend_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 1
+        live_key = f"ai_spend_forensics_7d_{today_utc}_all_gross"
+        assert isinstance(ctx.state[live_key], dict)
+        assert "cached_at" in ctx.state[live_key]
+
+        # Fresh live blackboard hits cache
+        get_ai_spend_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 1
+
+        # Expired live blackboard refreshes after global cache clears
+        clear_ai_forensics_cache()
+        ctx.state[live_key]["cached_at"] = time.time() - AI_FORENSICS_TTL_LIVE - 10
+        get_ai_spend_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 2

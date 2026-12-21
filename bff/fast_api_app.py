@@ -471,7 +471,9 @@ async def chat_stream(request: Request):
                 created_at, _, cached_text = hit_entry
                 age_seconds = max(0, int(now_ts - created_at))
                 logger.info(
-                    "BFF chat cache HIT (age=%ds, key_prefix=%s)", age_seconds, cache_key[:40]
+                    "BFF chat cache HIT (age=%ds, scope=%s)",
+                    age_seconds,
+                    cache_key.split("::", 2)[1] if "::" in cache_key else "",
                 )
                 yield (
                     "data: "
@@ -776,7 +778,7 @@ async def chat_stream(request: Request):
             if (
                 final_text.strip()
                 and not final_text.lstrip().startswith("❌")
-                and "encountered an error" not in final_text.lower()
+                and "finsavant agent encountered an error" not in final_text.lower()
             ):
                 ttl = _resolve_chat_cache_ttl(message)
                 now_ts = time.time()
@@ -785,7 +787,11 @@ async def chat_stream(request: Request):
                     _BFF_CHAT_CACHE[cache_key] = (now_ts, now_ts + ttl, final_text)
                     while len(_BFF_CHAT_CACHE) > MAX_BFF_CHAT_CACHE_ENTRIES:
                         _BFF_CHAT_CACHE.pop(next(iter(_BFF_CHAT_CACHE)))
-                logger.info("BFF chat cache WRITE (ttl=%ds, key_prefix=%s)", ttl, cache_key[:40])
+                logger.info(
+                    "BFF chat cache WRITE (ttl=%ds, scope=%s)",
+                    ttl,
+                    cache_key.split("::", 2)[1] if "::" in cache_key else "",
+                )
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
