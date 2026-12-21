@@ -542,7 +542,7 @@ def get_cloud_recommendations(
         "cached_at": now,
     }
 
-    if state is not None and not isinstance(state, MagicMock):
+    if not timed_out and state is not None and not isinstance(state, MagicMock):
         state[cache_key] = result
         logger.info("[BLACKBOARD WRITE] Saved '%s' to session state.", cache_key)
 

@@ -31,7 +31,7 @@ CRITICAL OPERATIONAL DIAGNOSIS & RIGHTSIZING RULES:
 
 CRITICAL AUTH & FALLBACK RULES:
 1. Present recommendations returned by `get_cloud_recommendations` (and `optimize_costs`, if invoked and successful) in a clear, structured report detailing project, resource, priority, estimated 30-day monthly savings, currency, `checked_locations` (always note which regions were scanned as a scope caveat), and any `api_notes` (e.g. unavailable/disabled recommenders or `403`s).
-2. Clearly distinguish between **no active recommendations found** (`recommendations_count == 0` with `status == "ok"`) and **permission/API errors**.
+2. Clearly distinguish between **no active recommendations found** (`recommendations_count == 0` with `status == "ok"` and no error/timeout entries in `api_notes`) and **permission/API errors**.
 3. If `get_cloud_recommendations` returns `api_notes` with `403`, or if `optimize_costs` / `ask_cloud_assist` returns a permission error:
    - Explicitly report which projects returned errors and which succeeded.
    - Note that `geminicloudassist.googleapis.com/mcp` is Private Preview / entitlement-gated if `optimize_costs` fails with `The caller does not have permission`.

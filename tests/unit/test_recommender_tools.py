@@ -540,3 +540,29 @@ def test_normalise_locations_prioritises_bq_multiregions():
         "Capped BigQuery recommender locations to first 3 of 5: eu, us, europe-west1." in n
         for n in trunc_notes
     )
+
+
+def test_get_cloud_recommendations_does_not_cache_timed_out_scan():
+    """Verify timed-out scans are never written to session state cache."""
+    ctx = _make_ctx(["proj-a"])
+    mock_future = MagicMock()
+    mock_future.result.side_effect = TimeoutError("timed out")
+    mock_executor = MagicMock()
+    mock_executor.submit.return_value = mock_future
+
+    with (
+        patch("finops_agent.app_utils.recommender_tools.get_credentials", return_value=MagicMock()),
+        patch(
+            "finops_agent.app_utils.recommender_tools.ThreadPoolExecutor",
+            return_value=mock_executor,
+        ),
+    ):
+        res = get_cloud_recommendations(
+            project_ids=["proj-a"],
+            locations=["europe-west1"],
+            tool_context=ctx,
+        )
+
+    assert any("deadline" in n for n in res["api_notes"])
+    assert not any(k.startswith("cloud_recommendations_") for k in ctx.state)
+    mock_executor.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
