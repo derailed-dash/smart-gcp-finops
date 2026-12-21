@@ -767,3 +767,20 @@ def test_bff_chat_cache_hit_refresh_tenant_isolation_and_ttl():
         app.state.limiter.enabled = old_limiter_enabled
         if old_runner is not None:
             app.state.runner = old_runner
+
+
+def test_extract_concatenated_json_events():
+    """Verify concatenated Agent Runtime SSE JSON objects are recovered cleanly."""
+    from bff.fast_api_app import _extract_concatenated_json_events
+
+    raw_err = RuntimeError(
+        "Failed to parse response as JSON. Raw response: "
+        '{"content": {"parts": [{"text": "part1"}]}, "partial": true}'
+        '{"content": {"parts": [{"text": "part2"}]}, "partial": true}'
+    )
+    recovered = _extract_concatenated_json_events(raw_err)
+    assert len(recovered) == 2
+    assert recovered[0]["content"]["parts"][0]["text"] == "part1"
+    assert recovered[1]["content"]["parts"][0]["text"] == "part2"
+
+    assert _extract_concatenated_json_events(RuntimeError("unrelated failure")) == []

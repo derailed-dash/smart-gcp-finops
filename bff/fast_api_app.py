@@ -419,6 +419,33 @@ def _resolve_chat_cache_ttl(message: str) -> int:
     )
 
 
+def _extract_concatenated_json_events(err: Exception) -> list[dict[str, Any]]:
+    """Recovers individual JSON event dicts when Agent Runtime concatenates SSE chunks."""
+    err_text = str(err)
+    marker = "Failed to parse response as JSON. Raw response:"
+    idx = err_text.find(marker)
+    if idx == -1:
+        return []
+    raw = err_text[idx + len(marker) :].lstrip()
+    decoder = json.JSONDecoder()
+    recovered: list[dict[str, Any]] = []
+    pos = 0
+    raw_len = len(raw)
+    while pos < raw_len:
+        while pos < raw_len and raw[pos].isspace():
+            pos += 1
+        if pos >= raw_len:
+            break
+        try:
+            obj, next_pos = decoder.raw_decode(raw, pos)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict):
+            recovered.append(obj)
+        pos = next_pos
+    return recovered
+
+
 # Custom SSE streaming chat endpoint with heartbeat
 @app.post("/api/chat/stream")
 @limiter.limit(settings.chat_rate_limit)
@@ -602,10 +629,22 @@ async def chat_stream(request: Request):
                         event = Event.model_validate(event_dict)
                         await event_queue.put(event)
             except Exception as e:
-                logger.error(
-                    "Exception in run_remote_agent background thread: %s", e, exc_info=True
-                )
-                await event_queue.put(e)
+                recovered_events = _extract_concatenated_json_events(e)
+                if recovered_events:
+                    from google.adk.events.event import Event
+
+                    logger.warning(
+                        "Recovered %d concatenated JSON event(s) from Agent Runtime stream.",
+                        len(recovered_events),
+                    )
+                    for event_dict in recovered_events:
+                        event = Event.model_validate(event_dict)
+                        await event_queue.put(event)
+                else:
+                    logger.error(
+                        "Exception in run_remote_agent background thread: %s", e, exc_info=True
+                    )
+                    await event_queue.put(e)
             finally:
                 logger.debug("Remote agent runner task completed.")
                 await event_queue.put(None)

@@ -830,3 +830,73 @@ async def test_before_model_bypass_fastpath_skips_trailing_state_events_and_uses
         id="sess-after-cons", events=[empty_cons_ev, _make_state_ev()]
     )
     assert await before_model_bypass(ctx_after_cons) is None
+
+
+@pytest.mark.asyncio
+async def test_before_model_bypass_scenarios_a_and_b_skip_trailing_state_events():
+    """Verify Scenario A and Scenario B return-trip bypasses still fire past trailing state-delta events."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    def _make_state_ev():
+        ev = MagicMock()
+        ev.author = "root_agent"
+        ev.role = "model"
+        ev.content = None
+        ev.get_function_calls.return_value = []
+        ev.get_function_responses.return_value = []
+        return ev
+
+    # Scenario A: consolidated subagent result followed by content-less state-delta event
+    cons_ev = MagicMock()
+    cons_ev.author = "user"
+    cons_ev.role = "user"
+    cons_ev.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text="[Context: Subagent 'root_cause_analyst' returned result:\nSpike report A]"
+            )
+        ],
+    )
+    cons_ev.get_function_calls.return_value = []
+    cons_ev.get_function_responses.return_value = []
+
+    ctx_a = MagicMock(spec=CallbackContext)
+    ctx_a.agent_name = "root_agent"
+    ctx_a.user_id = "test-user@example.com"
+    ctx_a.state = {"allowed_projects": ["proj-1"]}
+    ctx_a.session = MagicMock(id="sess-a", events=[cons_ev, _make_state_ev()])
+
+    resp_a = await before_model_bypass(ctx_a)
+    assert isinstance(resp_a, LlmResponse)
+    assert resp_a.content is not None
+    assert "Spike report A" in resp_a.content.parts[0].text
+
+    # Scenario B: function_response from subagent followed by content-less state-delta event
+    fr_part = types.Part(
+        function_response=types.FunctionResponse(
+            name="root_cause_analyst", response={"result": "Spike report B"}
+        )
+    )
+    fr_ev = MagicMock()
+    fr_ev.author = "user"
+    fr_ev.role = "user"
+    fr_ev.content = types.Content(role="user", parts=[fr_part])
+    fr_ev.get_function_calls.return_value = []
+    fr_ev.get_function_responses.return_value = [fr_part.function_response]
+
+    ctx_b = MagicMock(spec=CallbackContext)
+    ctx_b.agent_name = "root_agent"
+    ctx_b.user_id = "test-user@example.com"
+    ctx_b.state = {"allowed_projects": ["proj-1"]}
+    ctx_b.session = MagicMock(id="sess-b", events=[fr_ev, _make_state_ev()])
+
+    resp_b = await before_model_bypass(ctx_b)
+    assert isinstance(resp_b, LlmResponse)
+    assert resp_b.content is not None
+    assert "Spike report B" in resp_b.content.parts[0].text
