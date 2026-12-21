@@ -1,18 +1,70 @@
+---
+type: "Design System"
+title: "FinSavant — Emerald Cyber Design System"
+description: "Visual identity, Google Stitch design tokens, component guidelines, and UX conventions for FinSavant."
+status: "stable"
+version: "1.0"
+name: "FinSavant"
+colors:
+  primary: "#00F59B"
+  on-primary: "#040708"
+  secondary: "#059669"
+  tertiary: "#00E5FF"
+  surface: "#080B0D"
+  surface-container: "#0F1418"
+  surface-container-high: "#161D22"
+  surface-container-highest: "#1E272E"
+  outline-variant: "#00F59B0F"
+  outline-active: "#00F59B3D"
+  error: "#EF4444"
+typography:
+  display-lg:
+    fontFamily: "Orbitron, Space Grotesk, sans-serif"
+    fontSize: "24px"
+    fontWeight: 700
+    lineHeight: "32px"
+    letterSpacing: "-0.02em"
+  body-md:
+    fontFamily: "Inter, Roboto, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: "22px"
+    letterSpacing: "0px"
+rounded:
+  sm: "4px"
+  md: "8px"
+  lg: "12px"
+  full: "9999px"
+spacing:
+  sm: "8px"
+  md: "16px"
+  lg: "24px"
+components:
+  kpi-card:
+    background: "#161D22"
+    borderTopAccent: "#00F59B"
+    borderTopAnomaly: "#EF4444"
+  chat-starter-chip:
+    background: "#080B0D"
+    border: "#00F59B0F"
+    hoverBorder: "#00F59B"
+---
+
 # Design System Document: Emerald Cyber Visual Language
 
 ## 1. Overview & Creative Vision: "The Neon Core"
 
 We are using **Emerald Cyber Aesthetics** - a high-tech, high-contrast dark-mode styling system using pure CSS custom properties, obsidian cards, glowing neon borders (`#00F59B0F` default), and glowing cyber-teal charts, completely avoiding flat border strokes or muddy shadows.
 
-The aesthetic balance is strictly high-performance utility: deep dark backgrounds representing cold space, paired with vibrant, high-energy neon emerald representing optimized, active financial flow.
+The aesthetic balance is strictly high-performance utility: deep dark backgrounds representing cold space, paired with vibrant, high-energy neon emerald representing optimised, active financial flow.
 
-## 2. Colors & Surface Philosophy
+## 2. Colours & Surface Philosophy
 
 ### The Palette
 
-The core color system is built around dark, carbon-rich surfaces punctuated by high-voltage active indicators:
+The core colour system is built around dark, carbon-rich surfaces punctuated by high-voltage active indicators:
 *   `surface` (Base Background): `#080B0D` (deep, pure carbon black)
-*   `surface_container` (Mid-ground card base): `#0F1418` (dark obsidian gray)
+*   `surface_container` (Mid-ground card base): `#0F1418` (dark obsidian grey)
 *   `surface_container_high` (Active/Interactive surface): `#161D22` (medium charcoal)
 *   `surface_container_highest` (Tooltip/Popup overlay): `#1E272E`
 *   `primary` (Cyber Emerald): `#00F59B` (high-energy, glowing cyber emerald green)
@@ -40,7 +92,7 @@ Borders are never pure grey. Boundaries are established using high-contrast surf
 
 ### 1. Split-Screen Layout
 
-A split-screen canvas layout with a persistent 35% Chat Copilot on the left and a dynamic workspace canvas on the right. This balances natural language conversation with data-rich observability (large tables and charts), enabling the agent to "project" rich UI components to the canvas via the A2UI protocol. |
+A split-screen canvas layout with a persistent 35% Chat Copilot on the left and a dynamic workspace canvas on the right. This balances natural language conversation with data-rich observability (large tables and charts), enabling the agent to "project" rich UI components to the canvas via the A2UI protocol.
 
 *   **Left Column (Chat)**: Base background `surface` (`#080B0D`). Glassmorphic top bar containing status. Input box anchored at the bottom with a pulsing `#00F59B26` border.
 *   **Right Column (Canvas)**: Surface `surface_container` (`#0F1418`). A spacious workspace designed for heavy visual payloads.

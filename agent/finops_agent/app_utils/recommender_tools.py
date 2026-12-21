@@ -25,7 +25,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Any
+from typing import Any, cast
 
 from google.adk.tools import ToolContext
 from googleapiclient.errors import HttpError
@@ -497,7 +497,10 @@ def get_cloud_recommendations(
         for pid, fut in futures:
             remaining = max(0.0, deadline - time.monotonic())
             try:
-                recs, notes = fut.result(timeout=remaining)
+                recs, notes = cast(
+                    tuple[list[dict[str, Any]], list[str]],
+                    fut.result(timeout=remaining),
+                )
                 all_recs.extend(recs)
                 scan_notes.extend(notes)
             except TimeoutError:

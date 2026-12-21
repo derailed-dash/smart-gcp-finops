@@ -497,7 +497,7 @@ def _audit_api_keys_project(
 def audit_cost_guardrails(
     project_id: str | None = None,
     limit_projects: int = 5,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Audits top active projects for missing budgets, Cloud Run ceilings, BQ quotas, and open API keys."""
     from unittest.mock import MagicMock

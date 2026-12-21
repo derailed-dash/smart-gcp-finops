@@ -7,9 +7,9 @@ An agentic FinOps solution for Google Cloud Platform (GCP) created by [Dazbo](ht
 ## Table of Contents
 
 - [Features](#features)
+- [Documentation Index](#documentation-index)
 - [Associated Articles](#associated-articles)
-- [Target Audience](#target-audience)
-- [Success Metrics](#success-metrics)
+- [Target Audience & Success Metrics](#target-audience--success-metrics)
 - [Project Structure](#project-structure)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
@@ -38,6 +38,22 @@ For detailed functional specifications, refer to the [Product Requirement Docume
 
 [![My Google FinOps AI Agent using ADK, BQ, Cloud Asset Inventory, and Google Developer Knowledge MCP](https://img.youtube.com/vi/zs_IRUxIx4E/maxresdefault.jpg)](https://youtu.be/zs_IRUxIx4E)
 
+## Documentation Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [docs/PRODUCT.md](docs/PRODUCT.md) | Product requirements, personas, functional scope, and success metrics |
+| [docs/architecture-and-walkthrough.md](docs/architecture-and-walkthrough.md) | System blueprint, ADR table, 3-layer caching, and component data flows |
+| [docs/DESIGN.md](docs/DESIGN.md) | Emerald Cyber visual identity, Stitch YAML tokens, and UI components |
+| [docs/testing.md](docs/testing.md) | Test strategy, static quality gates, unit/integration suites, and ADK evals |
+| [docs/RUBRIC.md](docs/RUBRIC.md) | 3-tier verification rubric (`B1`–`B18`) for `tiered-rubric-loop` |
+| [docs/authentication-and-costs.md](docs/authentication-and-costs.md) | Authentication model (Gemini Platform IAM vs `GEMINI_API_KEY`) and cost drivers |
+| [docs/UPGRADING-GEMINI-AND-INTERACTIONS.md](docs/UPGRADING-GEMINI-AND-INTERACTIONS.md) | Gemini 4 / Helium & Interactions API migration log |
+| [docs/spec_multiagent_split.md](docs/spec_multiagent_split.md) | Multi-agent split technical specification |
+| [docs/agent-bootstrap.md](docs/agent-bootstrap.md) | Historical Agent Runtime bootstrapping & migration log |
+| [deployment/README.md](deployment/README.md) | Terraform IaC, secrets handling, IAM, and CI/CD pipelines |
+| [TODO.md](TODO.md) | High-level roadmap and feature backlog |
+
 ## Associated Articles
 
 This repository is associated with a multi-part series of articles documenting the design, implementation, and deployment of FinSavant:
@@ -54,7 +70,7 @@ For details on user personas, organizational scopes, and key success metrics, se
 
 ## Project Structure
 
-```
+```text
 smart-gcp-finops/
 ├── agent/                # ADK agent package Runtime Package (ADK Agent)
 │   ├── finops_agent/          # Root agent
@@ -79,7 +95,7 @@ smart-gcp-finops/
 │   ├── RUBRIC.md              # 3-tier verification rubric (B1–B18)
 │   ├── UPGRADING-GEMINI-AND-INTERACTIONS.md # Gemini 4 / Helium & Interactions API upgrade log
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
-│   ├── authentication-and-costs.md # Authentication model (Vertex AI vs API key) and cost drivers
+│   ├── authentication-and-costs.md # Authentication model (Gemini Platform IAM vs API key) and cost drivers
 │   └── testing.md             # Testing strategy and verification instructions
 ├── frontend/             # React UI frontend
 │   ├── src/                   # Application source code
@@ -292,7 +308,7 @@ Please refer to the [IAM Permissions Matrix](deployment/README.md#finops-permiss
   - *Local Fallback Mode*: If no remote runtime ID is configured, the BFF loads the agent locally inside the container, running the ADK engine using developer Application Default Credentials (ADC).
 - **Deployment**: **Unified Container** architecture (bundling compiled React assets + FastAPI) hosted on **Google Cloud Run**.
 
-For a detailed breakdown of authentication options (Vertex AI vs. `GEMINI_API_KEY`) and system cost drivers, refer to the [Authentication & Cost Model Guide](docs/authentication-and-costs.md).
+For a detailed breakdown of authentication options (Gemini Platform IAM vs `GEMINI_API_KEY`) and system cost drivers, refer to the [Authentication & Cost Model Guide](docs/authentication-and-costs.md).
 
 ## Useful Links & References
 

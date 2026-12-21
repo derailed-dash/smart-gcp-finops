@@ -1,5 +1,6 @@
 from unittest.mock import ANY, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from bff.fast_api_app import app
@@ -617,3 +618,152 @@ def test_spa_index_html_disables_browser_caching(tmp_path):
     icon_resp = _serve_spa_path("favicon.svg", dist_dir=str(dist_dir))
     assert icon_resp.path == str(dist_dir / "favicon.svg")
     assert "no-store" not in icon_resp.headers.get("cache-control", "")
+
+
+@pytest.fixture(autouse=True)
+def _reset_bff_chat_cache():
+    from bff.fast_api_app import clear_bff_chat_cache
+
+    clear_bff_chat_cache()
+    yield
+    clear_bff_chat_cache()
+
+
+def test_bff_chat_cache_hit_refresh_tenant_isolation_and_ttl():
+    """Verify tenant-scoped BFF chat caching, force_refresh bypass, error exclusion, and smart TTLs."""
+    from unittest.mock import MagicMock
+
+    from google.genai import types
+
+    from bff.fast_api_app import (
+        BFF_CHAT_CACHE_TTL_HISTORICAL,
+        BFF_CHAT_CACHE_TTL_LIVE,
+        _resolve_chat_cache_ttl,
+    )
+
+    assert (
+        _resolve_chat_cache_ttl("Why did our costs spike on 2020-01-15?")
+        == BFF_CHAT_CACHE_TTL_HISTORICAL
+    )
+    assert (
+        _resolve_chat_cache_ttl("Investigate today's spend for 2020-01-15")
+        == BFF_CHAT_CACHE_TTL_LIVE
+    )
+    assert _resolve_chat_cache_ttl("Recommend cost optimisations") == BFF_CHAT_CACHE_TTL_LIVE
+
+    def _make_runner(text: str):
+        ev = MagicMock()
+        ev.content = types.Content(role="model", parts=[types.Part(text=text)])
+        ev.partial = False
+        ev.turn_complete = True
+        ev.is_final_response.return_value = True
+        r = MagicMock()
+        r.run.return_value = [ev]
+        return r
+
+    old_runner = getattr(app.state, "runner", None)
+    old_limiter_enabled = app.state.limiter.enabled
+    app.state.limiter.enabled = False
+    mock_runner = _make_runner("Spike report for 2020-01-15")
+    app.state.runner = mock_runner
+    try:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-a"]),
+        ):
+            r1 = client.post(
+                "/api/chat/stream",
+                json={"message": "Why did our costs spike on 2020-01-15?"},
+            )
+            assert r1.status_code == 200
+            assert "Spike report for 2020-01-15" in r1.text
+            assert '"cached": true' not in r1.text
+            assert mock_runner.run.call_count == 1
+
+            # Second identical request hits BFF cache without calling runner
+            r2 = client.post(
+                "/api/chat/stream",
+                json={"message": "  why did our costs spike on 2020-01-15?  "},
+            )
+            assert r2.status_code == 200
+            assert "Spike report for 2020-01-15" in r2.text
+            assert '"cached": true' in r2.text
+            assert mock_runner.run.call_count == 1
+
+        # force_refresh bypasses BFF cache, propagates [FORCE_REFRESH], and calls runner again
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-a"]),
+        ):
+            r3 = client.post(
+                "/api/chat/stream",
+                json={"message": "Why did our costs spike on 2020-01-15?", "force_refresh": True},
+            )
+            assert r3.status_code == 200
+            assert '"cached": true' not in r3.text
+            assert mock_runner.run.call_count == 2
+            last_content = mock_runner.run.call_args.kwargs["new_message"]
+            assert "[FORCE_REFRESH]" in last_content.parts[0].text
+
+        # Zero-project users skip BFF cache read and write (fail-closed defence-in-depth)
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=set()),
+        ):
+            r_empty_1 = client.post(
+                "/api/chat/stream",
+                json={"message": "Why did our costs spike on 2020-01-15?"},
+            )
+            r_empty_2 = client.post(
+                "/api/chat/stream",
+                json={"message": "Why did our costs spike on 2020-01-15?"},
+            )
+            assert r_empty_1.status_code == 200
+            assert r_empty_2.status_code == 200
+            assert '"cached": true' not in r_empty_2.text
+            assert mock_runner.run.call_count == 4
+
+        # Different allowed_projects scope misses cache (no cross-tenant leakage)
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-b"]),
+        ):
+            r4 = client.post(
+                "/api/chat/stream",
+                json={"message": "Why did our costs spike on 2020-01-15?"},
+            )
+            assert r4.status_code == 200
+            assert '"cached": true' not in r4.text
+            assert mock_runner.run.call_count == 5
+
+        # Error responses are never cached
+        err_runner = MagicMock()
+        err_runner.run.side_effect = RuntimeError("boom")
+        app.state.runner = err_runner
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-err"]),
+        ):
+            r_err1 = client.post("/api/chat/stream", json={"message": "fail test"})
+            r_err2 = client.post("/api/chat/stream", json={"message": "fail test"})
+            assert r_err1.status_code == 200
+            assert r_err2.status_code == 200
+            assert err_runner.run.call_count == 2
+
+        # Valid RCA mentioning "encountered an error" IS cached (only BFF fallback is skipped)
+        rca_runner = _make_runner("Your Cloud Run service encountered an error rate spike of 20%.")
+        app.state.runner = rca_runner
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bff.fast_api_app.get_user_accessible_projects", return_value=["proj-rca"]),
+        ):
+            r_rca1 = client.post("/api/chat/stream", json={"message": "rca error spike"})
+            r_rca2 = client.post("/api/chat/stream", json={"message": "rca error spike"})
+            assert r_rca1.status_code == 200
+            assert r_rca2.status_code == 200
+            assert '"cached": true' in r_rca2.text
+            assert rca_runner.run.call_count == 1
+    finally:
+        app.state.limiter.enabled = old_limiter_enabled
+        if old_runner is not None:
+            app.state.runner = old_runner

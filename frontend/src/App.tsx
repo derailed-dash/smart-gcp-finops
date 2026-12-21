@@ -32,6 +32,9 @@ interface Message {
   reasoning?: string
   timestamp: string
   a2uiPayload?: any
+  cached?: boolean
+  cacheAgeSeconds?: number
+  sourcePrompt?: string
 }
 
 export default function App() {
@@ -541,13 +544,13 @@ export default function App() {
   }
 
   // SSE Chat stream handle
-  const handleSendMessage = async (textToSend: string) => {
+  const handleSendMessage = async (textToSend: string, options?: { forceRefresh?: boolean }) => {
     if (!textToSend.trim() || isStreaming) return
 
     const userMsg: Message = {
       id: Math.random().toString(),
       sender: 'user',
-      text: textToSend,
+      text: options?.forceRefresh ? `${textToSend} (refresh)` : textToSend,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
 
@@ -563,7 +566,7 @@ export default function App() {
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ message: textToSend })
+        body: JSON.stringify({ message: textToSend, force_refresh: Boolean(options?.forceRefresh) })
       })
 
       if (!response.ok) {
@@ -576,6 +579,8 @@ export default function App() {
 
       let accumulatedReasoning = ''
       let accumulatedText = ''
+      let responseCached = false
+      let responseCacheAgeSeconds: number | undefined
       let buffer = ''
 
       let doneReading = false
@@ -607,6 +612,12 @@ export default function App() {
               if (data.text) {
                 accumulatedText += data.text
                 setStreamingText(accumulatedText)
+              }
+              if (data.cached) {
+                responseCached = true
+                if (typeof data.cacheAgeSeconds === 'number') {
+                  responseCacheAgeSeconds = data.cacheAgeSeconds
+                }
               }
             } catch (e) {
               console.error('Error parsing SSE payload', e)
@@ -654,7 +665,10 @@ export default function App() {
         text: accumulatedText || "I've processed your request. Please view the updated Canvas on the right.",
         reasoning: accumulatedReasoning,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        a2uiPayload: targetPayload
+        a2uiPayload: targetPayload,
+        cached: responseCached,
+        cacheAgeSeconds: responseCacheAgeSeconds,
+        sourcePrompt: textToSend
       }
       setMessages((prev: Message[]) => [...prev, assistantMsg])
       setStreamingReasoning('')
@@ -1120,6 +1134,41 @@ export default function App() {
               <div className="message-content">
                 {msg.sender === 'assistant' ? renderMarkdown(msg.text) : <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>}
               </div>
+              {msg.sender === 'assistant' && msg.cached && msg.sourcePrompt && (
+                <div style={{
+                  marginTop: '8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  fontSize: '11px',
+                  color: 'var(--color-text-muted)',
+                  fontFamily: 'var(--font-mono)'
+                }}>
+                  <span>
+                    ⚡ Cached result
+                    {typeof msg.cacheAgeSeconds === 'number'
+                      ? ` (${msg.cacheAgeSeconds < 60 ? `${msg.cacheAgeSeconds}s ago` : `${Math.round(msg.cacheAgeSeconds / 60)}m ago`})`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isStreaming}
+                    onClick={() => handleSendMessage(msg.sourcePrompt!, { forceRefresh: true })}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.04)',
+                      border: '1px solid rgba(255, 255, 255, 0.1)',
+                      color: 'var(--color-primary)',
+                      borderRadius: '4px',
+                      padding: '2px 8px',
+                      fontSize: '11px',
+                      cursor: isStreaming ? 'not-allowed' : 'pointer',
+                      fontFamily: 'var(--font-mono)'
+                    }}
+                  >
+                    Refresh
+                  </button>
+                </div>
+              )}
             </div>
           ))}
           

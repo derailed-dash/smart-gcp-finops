@@ -1,3 +1,10 @@
+---
+type: "Verification Rubric"
+title: "FinSavant — 3-Tier Verification Rubric (B1–B18)"
+description: "Falsifiable binary assertions (B1–B18) routed across Tier 1 deterministic, Tier 1.5 calibrated, and Tier 2 semantic checks."
+status: "stable"
+---
+
 # FinSavant Verification Rubric (`B1`–`B18`)
 
 This rubric defines the falsifiable binary assertions used by the `tiered-rubric-loop` verification funnel:

@@ -19,8 +19,10 @@ How:
     ``telemetry_probes``, and ``tools``).
 """
 
+import copy
 import logging
 import re
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -34,6 +36,10 @@ from finops_agent.app_utils.billing_common import (
     normalise_cost_basis,
     parse_billing_labels,
     resolve_spike_dates,
+)
+from finops_agent.app_utils.cache_utils import (
+    compute_project_scope_hash,
+    is_settled_billing_date,
 )
 from finops_agent.app_utils.telemetry_probes import (
     _fold_monitoring_errors,
@@ -339,12 +345,25 @@ def analyse_ai_caller_attribution(
     }
 
 
+_AI_FORENSICS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_AI_FORENSICS_CACHE_LOCK = threading.Lock()
+MAX_AI_FORENSICS_CACHE = 64
+AI_FORENSICS_TTL_HISTORICAL = 3600  # 60 minutes for settled past dates
+AI_FORENSICS_TTL_LIVE = 120  # 2 minutes for rolling windows / current UTC day
+
+
+def clear_ai_forensics_cache() -> None:
+    """Clears the cross-session AI spend forensics cache. Useful for testing."""
+    with _AI_FORENSICS_CACHE_LOCK:
+        _AI_FORENSICS_CACHE.clear()
+
+
 def get_ai_spend_forensics(
     days: int = 7,
     date_str: str | None = None,
     project_id: str | None = None,
     cost_basis: str = "gross",
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Analyses Gemini API and Agent Platform spend multipliers, dark AI spend, and callers."""
     from unittest.mock import MagicMock
@@ -381,24 +400,8 @@ def get_ai_spend_forensics(
 
     now_ts = time.time()
     state = getattr(tool_context, "state", None)
-    cache_key = (
-        f"ai_spend_forensics_{lookback}d_{date_str or 'window'}_{clean_project or 'all'}_{basis}"
-    )
-    if state is not None and not isinstance(state, MagicMock):
-        cached = state.get(cache_key)
-        if isinstance(cached, dict):
-            if date_str:
-                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
-                return cached
-            if (
-                isinstance(cached.get("payload"), dict)
-                and now_ts - float(cached.get("cached_at", 0.0)) < 120.0
-            ):
-                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
-                return cached["payload"]
-
-    now = datetime.now(UTC)
-    telemetry_window_capped_days: int | None = None
+    date_formatted = ""
+    prev_date_formatted = ""
     if date_str:
         recent_spikes = (
             state.get("recentSpikes")
@@ -406,6 +409,53 @@ def get_ai_spend_forensics(
             else None
         )
         date_formatted, prev_date_formatted = resolve_spike_dates(date_str, recent_spikes)
+    is_historical = bool(date_formatted and is_settled_billing_date(date_formatted))
+    cache_key = f"ai_spend_forensics_{lookback}d_{date_formatted or 'window'}_{clean_project or 'all'}_{basis}"
+    global_cache_key = f"{compute_project_scope_hash(allowed_projects)}::{cache_key}"
+    force_refresh = (
+        bool(state.get("_force_refresh"))
+        if (state is not None and not isinstance(state, MagicMock))
+        else False
+    )
+    if not force_refresh and state is not None and not isinstance(state, MagicMock):
+        cached = state.get(cache_key)
+        if isinstance(cached, dict):
+            if is_historical:
+                payload = (
+                    cached.get("payload") if isinstance(cached.get("payload"), dict) else cached
+                )
+                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
+                return payload
+            if (
+                isinstance(cached.get("payload"), dict)
+                and now_ts - float(cached.get("cached_at", 0.0)) < AI_FORENSICS_TTL_LIVE
+            ):
+                logger.info(f"[BLACKBOARD HIT] Reusing cached AI spend forensics '{cache_key}'.")
+                return cached["payload"]
+
+    if not force_refresh:
+        with _AI_FORENSICS_CACHE_LOCK:
+            expired_keys = [k for k, (exp, _) in _AI_FORENSICS_CACHE.items() if now_ts > exp]
+            for ek in expired_keys:
+                del _AI_FORENSICS_CACHE[ek]
+            global_entry = _AI_FORENSICS_CACHE.pop(global_cache_key, None)
+            if global_entry is not None:
+                _AI_FORENSICS_CACHE[global_cache_key] = global_entry
+        if global_entry is not None:
+            _, cached_payload = global_entry
+            result_copy = copy.deepcopy(cached_payload)
+            if state is not None and not isinstance(state, MagicMock):
+                state[cache_key] = (
+                    result_copy if is_historical else {"cached_at": now_ts, "payload": result_copy}
+                )
+            logger.info(
+                f"[GLOBAL CACHE HIT] Reusing cross-session AI spend forensics '{cache_key}'."
+            )
+            return result_copy
+
+    now = datetime.now(UTC)
+    telemetry_window_capped_days: int | None = None
+    if date_str:
         time_filter = (
             f"export_time >= TIMESTAMP('{prev_date_formatted}')\n"
             f"  AND export_time < TIMESTAMP_ADD(TIMESTAMP('{date_formatted}'), INTERVAL 3 DAY)\n"
@@ -546,8 +596,16 @@ LIMIT 100;
     if telemetry_window_capped_days is not None:
         result["telemetry_window_capped_days"] = telemetry_window_capped_days
 
+    write_ts = time.time()
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result if date_str else {"cached_at": now_ts, "payload": result}
+        state[cache_key] = result if is_historical else {"cached_at": write_ts, "payload": result}
         logger.info(f"[BLACKBOARD WRITE] Saved '{cache_key}' to session state.")
+
+    ttl = AI_FORENSICS_TTL_HISTORICAL if is_historical else AI_FORENSICS_TTL_LIVE
+    with _AI_FORENSICS_CACHE_LOCK:
+        _AI_FORENSICS_CACHE.pop(global_cache_key, None)
+        _AI_FORENSICS_CACHE[global_cache_key] = (write_ts + ttl, copy.deepcopy(result))
+        while len(_AI_FORENSICS_CACHE) > MAX_AI_FORENSICS_CACHE:
+            _AI_FORENSICS_CACHE.pop(next(iter(_AI_FORENSICS_CACHE)))
 
     return result

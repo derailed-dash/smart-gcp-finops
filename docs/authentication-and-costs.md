@@ -1,18 +1,25 @@
+---
+type: "Operations Guide"
+title: "FinSavant — Authentication & Cost Model"
+description: "Authentication modes (Gemini Platform IAM vs optional GEMINI_API_KEY) and primary runtime cost drivers."
+status: "stable"
+---
+
 # FinSavant: Authentication & Cost Model
 
-This document explains how **FinSavant** manages authentication (API Keys vs. Google Cloud Vertex AI) across development and production environments, and details the primary cost drivers associated with running the application.
+This document explains how **FinSavant** manages authentication (API keys vs Google Cloud Gemini Platform IAM) across development and production environments, and details the primary cost drivers associated with running the application.
 
 ---
 
-## 1. Authentication Architecture: API Keys vs. Vertex AI
+## 1. Authentication Architecture: API Keys vs Gemini Platform IAM
 
-FinSavant supports two authentication modes for generative AI inferences, governed by the `GOOGLE_GENAI_USE_VERTEXAI` environment variable configured in [agent/finops_agent/config.py](file:///home/darren/localdev/smart-gcp-finops/agent/finops_agent/config.py#L50-L55).
+FinSavant supports two authentication modes for generative AI inferences, governed by the `GOOGLE_GENAI_USE_VERTEXAI` environment variable configured in [agent/finops_agent/config.py](../agent/finops_agent/config.py#L50-L55).
 
-### Default Mode: Vertex AI & Google Cloud IAM (Dev & Production)
+### Default Mode: Gemini Platform & Google Cloud IAM (Dev & Production)
 
 By default, `GOOGLE_GENAI_USE_VERTEXAI=True`. In this mode:
 * **No `GEMINI_API_KEY` is required or used.**
-* The underlying `google-genai` SDK initializes the client with `vertexai=True` (see [agent/finops_agent/client.py](file:///home/darren/localdev/smart-gcp-finops/agent/finops_agent/client.py#L39-L43)), routing all model calls through **Vertex AI / Gemini Enterprise Agent Platform**.
+* The underlying `google-genai` SDK initialises the client with `vertexai=True` (see [agent/finops_agent/client.py](../agent/finops_agent/client.py#L39-L43)), routing all model calls through **Gemini Platform / Agent Platform**.
 * **Local Development**: Authenticates using your local **Application Default Credentials (ADC)** generated via `gcloud auth application-default login`.
 * **Deployed Cloud Environments (Cloud Run / Agent Runtime)**: Authenticates using the attached **Google Cloud Service Account** identity and IAM role bindings (`roles/aiplatform.user`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`).
 
@@ -20,7 +27,7 @@ By default, `GOOGLE_GENAI_USE_VERTEXAI=True`. In this mode:
 
 Developers can optionally switch model inferences to Google AI Studio by setting `GOOGLE_GENAI_USE_VERTEXAI=False` in `.env`:
 * In this mode, the application loads `GEMINI_API_KEY` from environment settings and passes it to the `google-genai` client SDK.
-* All Gemini model calls (`gemini-3.6-flash` and `gemini-3.5-flash-lite`) are routed to Google AI Studio (`generativelanguage.googleapis.com`).
+* All Gemini model calls (`gemini-4-neon` and `gemini-helium`) are routed to Google AI Studio (`generativelanguage.googleapis.com`).
 
 > [!IMPORTANT]
 > **Google Cloud ADC is Always Required**: Even if `GEMINI_API_KEY` is used for LLM inference, FinSavant still requires valid Google Cloud IAM credentials (ADC) to execute BigQuery billing export queries and perform Cloud Asset Inventory (CAI) resource sweeps.
@@ -31,29 +38,22 @@ Developers can optionally switch model inferences to Google AI Studio by setting
 
 Running FinSavant incurs costs across four main categories:
 
-```
-                              ┌─────────────────────────────────────────┐
-                              │           FinSavant Cost Drivers        │
-                              └────────────────────┬────────────────────┘
-                                                   │
-         ┌──────────────────────┬──────────────────┴───────────────────┬──────────────────────┐
-         ▼                      ▼                                      ▼                      ▼
-┌─────────────────┐    ┌─────────────────┐                   ┌──────────────────┐   ┌───────────────────┐
-│ 1. LLM / GenAI  │    │  2. BigQuery    │                   │ 3. Infrastructure│   │ 4. Asset Scans    │
-│    (Vertex AI)  │    │  Billing Data   │                   │    (Cloud Run    │   │   (Cloud Asset    │
-│ Gemini 3.6 & 3.5│    │ Scanned Bytes   │                   │ & Agent Runtime) │   │    Inventory)     │
-└─────────────────┘    └─────────────────┘                   └──────────────────┘   └───────────────────┘
-```
+| Cost Category | Component / Service | Primary Driver |
+| :--- | :--- | :--- |
+| **1. LLM / GenAI** | Gemini Platform (`gemini-4-neon`, `gemini-helium`) | Input/output tokens and thinking tokens per turn |
+| **2. BigQuery** | Billing export datasets | Bytes scanned by analytical SQL queries |
+| **3. Infrastructure** | Cloud Run & Agent Runtime | Active compute allocation (scales to zero when idle) |
+| **4. Asset Scans** | Cloud Asset Inventory & Developer Knowledge | Typically within free tier / negligible API call cost |
 
-### 1. Generative AI / Model Inference Costs (Vertex AI)
+### 1. Generative AI / Model Inference Costs (Gemini Platform)
 
 * **Models In Use**:
-  * `gemini-3.6-flash`: Main reasoning orchestrator and analytical subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`).
-  * `gemini-3.5-flash-lite`: Fast model for lightweight subagents (`CloudAdvisor`, `KnowledgeAssistant`) and semantic caching.
-* **Billing Location**: Charged directly to the Google Cloud Billing Account attached to `GOOGLE_CLOUD_PROJECT` under Vertex AI pricing (per 1M input/output tokens and context cache storage).
+  * `gemini-4-neon`: Reasoning-intensive analytical subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`).
+  * `gemini-helium`: Fast model for the root coordinator (`FinOpsCoordinator`), lightweight subagents (`CloudAdvisor`, `KnowledgeAssistant`), and semantic caching.
+* **Billing Location**: Charged directly to the Google Cloud Billing Account attached to `GOOGLE_CLOUD_PROJECT` under Gemini Platform pricing (per 1M input/output tokens).
 * **Built-in Cost Optimisations**:
-  * **Context Caching**: Caches system instructions and heavy tool declarations model-side to slash token consumption on multi-turn conversations.
-  * **Semantic Caching**: Skips LLM calls for semantically matching prompts using `gemini-3.5-flash-lite`.
+  * **Implicit Context Caching**: `gemini-4-neon` and `gemini-helium` automatically cache repeated prompt prefixes model-side without explicit `ContextCacheConfig` storage overhead.
+  * **3-Layer Investigation Caching**: Bounded, fail-closed caching across the BFF SSE cache, Agent Runtime exact/`gemini-helium` semantic cache, and cross-session forensics caches avoids repeating identical queries (see [docs/architecture-and-walkthrough.md](architecture-and-walkthrough.md#design-decisions-adrs)).
   * **Python Precomputation**: Executes heavy data aggregations natively in Python (`get_precomputed_spend_analysis`), reducing LLM reasoning loop turns and token generation.
 
 ### 2. BigQuery Billing Export Query Costs
@@ -67,9 +67,9 @@ Running FinSavant incurs costs across four main categories:
 
 ### 3. Infrastructure & Hosting Costs (Deployed Environments)
 
-When deployed to Google Cloud via Terraform ([deployment/README.md](file:///home/darren/localdev/smart-gcp-finops/deployment/README.md)):
+When deployed to Google Cloud via Terraform ([deployment/README.md](../deployment/README.md)):
 * **Google Cloud Run**: Hosts the FastAPI Backend-for-Frontend (BFF) and compiled React static assets. Billed for CPU/Memory allocation during active request processing (scales to zero when idle).
-* **Gemini Enterprise Agent Runtime**: Hosts the standalone ADK Agent runtime executing cognitive loops and tool invocations. Billed as serverless compute.
+* **Agent Runtime**: Hosts the standalone ADK Agent runtime executing cognitive loops and tool invocations. Billed as serverless compute.
 * **Identity-Aware Proxy (IAP) & Networking**: IAP identity verification is free of charge; standard Cloud Run ingress/egress data processing fees apply.
 
 ### 4. Cloud Asset Inventory (CAI) & External APIs

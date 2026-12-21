@@ -574,7 +574,7 @@ def get_cloud_run_forensics(
     date_str: str | None = None,
     project_id: str | None = None,
     service_name: str | None = None,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Analyses Cloud Run revision metrics, deployments, and non-prod warm-instance waste."""
     from unittest.mock import MagicMock
@@ -706,7 +706,7 @@ def get_top_bigquery_cost_jobs(
     project_ids: list[str] | None = None,
     location: str | None = None,
     limit: int = 10,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Queries ``INFORMATION_SCHEMA.JOBS_BY_PROJECT`` for top BigQuery jobs by bytes billed."""
     from unittest.mock import MagicMock

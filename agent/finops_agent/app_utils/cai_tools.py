@@ -223,6 +223,7 @@ def get_cai_history_for_resource(
         project_ids = list_billing_projects(billing_account_name)
 
         if project_ids:
+
             def search_scope_history(pid: str) -> list[dict]:
                 scope = f"projects/{pid}"
                 return get_asset_history(resource_name, scope, start_time, end_time)

@@ -570,3 +570,223 @@ async def test_after_agent_save_cache_stops_at_current_user_turn():
 
     await after_agent_save_cache(aborted_ctx)
     assert len(_AGENT_QUERY_CACHE) == 0
+
+
+@pytest.mark.asyncio
+async def test_before_agent_cache_lookup_handles_state_events_and_skips_wasted_semantic_calls():
+    """Verify cache lookup handles Agent Runtime trailing state events, user_content, and skips wasted LLM calls."""
+    from finops_agent.callbacks import (
+        AGENT_CACHE_TTL_HISTORICAL,
+        _get_cache_scope,
+        _resolve_agent_cache_ttl,
+    )
+
+    assert (
+        _resolve_agent_cache_ttl("Why did our costs spike on 2020-01-15?")
+        == AGENT_CACHE_TTL_HISTORICAL
+    )
+    assert _resolve_agent_cache_ttl("Show today's spend") == 300
+
+    spike_20 = "Why did our costs spike on 2026-12-20? Run spend forensics."
+    spike_19 = "Why did our costs spike on 2026-12-19? Run spend forensics."
+    freeform_20 = "Tell me about my bill on 2026-12-20"
+    freeform_19 = "Tell me about my bill on 2026-12-19"
+
+    state_ev = MagicMock()
+    state_ev.author = "root_agent"
+    state_ev.role = "model"
+    state_ev.content = None
+    state_ev.get_function_calls.return_value = []
+    state_ev.get_function_responses.return_value = []
+
+    hit_ctx = MagicMock()
+    hit_ctx.user_id = "user-a@example.com"
+    hit_ctx.state = {"allowed_projects": ["proj-1"]}
+    hit_ctx.user_content = None
+    hit_ctx.session = MagicMock(
+        events=[
+            Event(author="user", content=Content(role="user", parts=[Part(text=spike_20)])),
+            state_ev,
+        ]
+    )
+
+    # Seed cache for user-a using the canonical scope key
+    scope = _get_cache_scope(hit_ctx)
+    assert scope is not None
+    _AGENT_QUERY_CACHE[f"{scope}::{spike_20}"] = (9999999999.0, "Cached 20")
+    _AGENT_QUERY_CACHE[f"{scope}::{freeform_20}"] = (9999999999.0, "Cached freeform 20")
+
+    # 1. Exact cache HIT past trailing content-less state-delta event
+    await before_agent_cache_lookup(hit_ctx)
+    assert hit_ctx.state["cached_agent_response"] == "Cached 20"
+
+    # 2. Exact cache HIT from ctx.user_content when session.events is empty
+    uc_ctx = MagicMock()
+    uc_ctx.user_id = "user-a@example.com"
+    uc_ctx.state = {"allowed_projects": ["proj-1"]}
+    uc_ctx.user_content = Content(role="user", parts=[Part(text=spike_20)])
+    uc_ctx.session = MagicMock(events=[])
+    await before_agent_cache_lookup(uc_ctx)
+    assert uc_ctx.state["cached_agent_response"] == "Cached 20"
+
+    # 3. Different deterministic 1-click prompt skips semantic LLM call
+    with patch("finops_agent.agent.genai_client") as mock_client:
+        miss_det_ctx = MagicMock()
+        miss_det_ctx.user_id = "user-a@example.com"
+        miss_det_ctx.state = {"allowed_projects": ["proj-1"]}
+        miss_det_ctx.user_content = Content(role="user", parts=[Part(text=spike_19)])
+        miss_det_ctx.session = MagicMock(events=[])
+        await before_agent_cache_lookup(miss_det_ctx)
+        assert miss_det_ctx.state.get("cached_agent_response") is None
+        mock_client.interactions.create.assert_not_called()
+
+    # 4. Free-form query with mismatched ISO date skips semantic LLM call
+    with patch("finops_agent.agent.genai_client") as mock_client:
+        miss_date_ctx = MagicMock()
+        miss_date_ctx.user_id = "user-a@example.com"
+        miss_date_ctx.state = {"allowed_projects": ["proj-1"]}
+        miss_date_ctx.user_content = Content(role="user", parts=[Part(text=freeform_19)])
+        miss_date_ctx.session = MagicMock(events=[])
+        await before_agent_cache_lookup(miss_date_ctx)
+        assert miss_date_ctx.state.get("cached_agent_response") is None
+        mock_client.interactions.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_directive_bypasses_and_overwrites_canonical_cache_key():
+    """Verify [FORCE_REFRESH] bypasses Layer 2 lookup, sets _force_refresh, and updates clean key."""
+    from finops_agent.callbacks import (
+        _get_cache_scope,
+        after_agent_save_cache,
+        before_agent_cache_lookup,
+    )
+
+    base_query = "Why did our costs spike on 2020-01-15?"
+    refresh_query = f"{base_query}\n\n[FORCE_REFRESH]"
+
+    ctx = MagicMock()
+    ctx.user_id = "user-a@example.com"
+    ctx.state = {"allowed_projects": ["proj-1"]}
+    ctx.user_content = Content(role="user", parts=[Part(text=refresh_query)])
+    ctx.session = MagicMock(
+        events=[
+            Event(author="user", content=Content(role="user", parts=[Part(text=refresh_query)]))
+        ]
+    )
+
+    scope = _get_cache_scope(ctx)
+    assert scope is not None
+    canonical_key = f"{scope}::{base_query}"
+    _AGENT_QUERY_CACHE[canonical_key] = (9999999999.0, "Stale report")
+
+    # 1. Force refresh bypasses cached entry and sets _force_refresh
+    await before_agent_cache_lookup(ctx)
+    assert ctx.state.get("cached_agent_response") is None
+    assert ctx.state.get("_force_refresh") is True
+
+    # 2. Saving after fresh execution writes to canonical key (without [FORCE_REFRESH]) and clears flag
+    ctx.session.events.append(
+        Event(author="root_agent", content=Content(role="model", parts=[Part(text="Fresh report")]))
+    )
+    await after_agent_save_cache(ctx)
+    assert ctx.state.get("_force_refresh") is False
+    assert _AGENT_QUERY_CACHE[canonical_key][1] == "Fresh report"
+    assert all("[FORCE_REFRESH]" not in k for k in _AGENT_QUERY_CACHE)
+
+    # 3. Next normal turn clears any lingering _force_refresh flag and hits the fresh cache
+    normal_ctx = MagicMock()
+    normal_ctx.user_id = "user-a@example.com"
+    normal_ctx.state = {"allowed_projects": ["proj-1"], "_force_refresh": True}
+    normal_ctx.user_content = Content(role="user", parts=[Part(text=base_query)])
+    normal_ctx.session = MagicMock(events=[])
+    await before_agent_cache_lookup(normal_ctx)
+    assert normal_ctx.state.get("_force_refresh") is False
+    assert normal_ctx.state.get("cached_agent_response") == "Fresh report"
+
+
+@pytest.mark.asyncio
+async def test_agent_query_cache_is_bounded_with_lru_eviction():
+    """Verify _AGENT_QUERY_CACHE enforces MAX_AGENT_QUERY_CACHE."""
+    from finops_agent.callbacks import (
+        MAX_AGENT_QUERY_CACHE,
+        _get_cache_scope,
+        after_agent_save_cache,
+    )
+
+    sample_ctx = MagicMock()
+    sample_ctx.user_id = "user-a@example.com"
+    sample_ctx.state = {"allowed_projects": ["proj-1"]}
+    scope = _get_cache_scope(sample_ctx)
+    assert scope is not None
+
+    for i in range(MAX_AGENT_QUERY_CACHE + 5):
+        ctx = MagicMock()
+        ctx.user_id = "user-a@example.com"
+        ctx.state = {"allowed_projects": ["proj-1"]}
+        prompt = f"unique query {i}"
+        ctx.session = MagicMock(
+            events=[
+                Event(author="user", content=Content(role="user", parts=[Part(text=prompt)])),
+                Event(
+                    author="root_agent",
+                    content=Content(role="model", parts=[Part(text=f"answer {i}")]),
+                ),
+            ]
+        )
+        await after_agent_save_cache(ctx)
+
+    assert len(_AGENT_QUERY_CACHE) == MAX_AGENT_QUERY_CACHE
+    assert f"{scope}::unique query 0" not in _AGENT_QUERY_CACHE
+    assert f"{scope}::unique query {MAX_AGENT_QUERY_CACHE + 4}" in _AGENT_QUERY_CACHE
+
+
+def test_cache_utils_settlement_cutoff_word_boundaries_and_dedupe():
+    """Verify 2-day settlement cutoff, word-boundary keywords, security stripping, and dedupe."""
+    from datetime import UTC, datetime, timedelta
+
+    from finops_agent.app_utils.cache_utils import (
+        compute_project_scope_hash,
+        is_settled_billing_date,
+        resolve_query_cache_ttl,
+    )
+
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    two_days_ago = today - timedelta(days=2)
+
+    assert is_settled_billing_date(today) is False
+    assert is_settled_billing_date(yesterday) is False
+    assert is_settled_billing_date(two_days_ago) is True
+    assert is_settled_billing_date("not-a-date") is False
+
+    # Yesterday must remain on live TTL due to billing export lag
+    assert (
+        resolve_query_cache_ttl(
+            f"Why did costs spike on {yesterday.isoformat()}?",
+            live_ttl=300,
+            historical_ttl=3600,
+        )
+        == 300
+    )
+    # Word boundaries avoid false positives ('concurrent', 'deliver') and ignore security suffix
+    assert (
+        resolve_query_cache_ttl(
+            "Why did concurrent requests deliver a spike on 2020-01-15?\n\n"
+            "[SECURITY CONSTRAINT: proj-live-2099-01-01 current today]",
+            live_ttl=300,
+            historical_ttl=3600,
+        )
+        == 3600
+    )
+    # Duplicate project IDs hash identically
+    assert compute_project_scope_hash(["proj-a", "proj-a"]) == compute_project_scope_hash(
+        ["proj-a"]
+    )
+
+    # Mid-string [FORCE_REFRESH] strips preceding newline pair so canonical key matches exactly
+    from finops_agent.app_utils.cache_utils import strip_force_refresh_directive
+
+    guard = "\n\n[SECURITY CONSTRAINT: proj-a]"
+    cleaned, refreshed = strip_force_refresh_directive(f"Spike report\n\n[FORCE_REFRESH]{guard}")
+    assert refreshed is True
+    assert cleaned == f"Spike report{guard}"
