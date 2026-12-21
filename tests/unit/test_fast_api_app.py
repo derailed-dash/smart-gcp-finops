@@ -770,7 +770,7 @@ def test_bff_chat_cache_hit_refresh_tenant_isolation_and_ttl():
 
 
 def test_extract_concatenated_json_events():
-    """Verify concatenated Agent Runtime SSE JSON objects are recovered cleanly."""
+    """Verify concatenated Agent Runtime SSE JSON objects and truncated tails are reported cleanly."""
     from bff.fast_api_app import _extract_concatenated_json_events
 
     raw_err = RuntimeError(
@@ -778,9 +778,19 @@ def test_extract_concatenated_json_events():
         '{"content": {"parts": [{"text": "part1"}]}, "partial": true}'
         '{"content": {"parts": [{"text": "part2"}]}, "partial": true}'
     )
-    recovered = _extract_concatenated_json_events(raw_err)
+    recovered, tail_len = _extract_concatenated_json_events(raw_err)
     assert len(recovered) == 2
+    assert tail_len == 0
     assert recovered[0]["content"]["parts"][0]["text"] == "part1"
     assert recovered[1]["content"]["parts"][0]["text"] == "part2"
 
-    assert _extract_concatenated_json_events(RuntimeError("unrelated failure")) == []
+    trunc_err = RuntimeError(
+        "Failed to parse response as JSON. Raw response: "
+        '{"content": {"parts": [{"text": "part1"}]}, "partial": true}'
+        '{"content": {"parts": [{"text": "trun'
+    )
+    trunc_recovered, trunc_tail_len = _extract_concatenated_json_events(trunc_err)
+    assert len(trunc_recovered) == 1
+    assert trunc_tail_len > 0
+
+    assert _extract_concatenated_json_events(RuntimeError("unrelated failure")) == ([], 0)

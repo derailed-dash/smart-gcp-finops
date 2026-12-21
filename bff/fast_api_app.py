@@ -419,18 +419,23 @@ def _resolve_chat_cache_ttl(message: str) -> int:
     )
 
 
-def _extract_concatenated_json_events(err: Exception) -> list[dict[str, Any]]:
-    """Recovers individual JSON event dicts when Agent Runtime concatenates SSE chunks."""
+def _extract_concatenated_json_events(err: Exception) -> tuple[list[dict[str, Any]], int]:
+    """Recovers JSON event dicts when Agent Runtime concatenates SSE chunks.
+
+    Returns ``(recovered_events, unparsed_tail_len)`` where ``unparsed_tail_len`` is the
+    number of trailing characters left unparsed after a mid-stream decode error.
+    """
     err_text = str(err)
     marker = "Failed to parse response as JSON. Raw response:"
     idx = err_text.find(marker)
     if idx == -1:
-        return []
+        return [], 0
     raw = err_text[idx + len(marker) :].lstrip()
     decoder = json.JSONDecoder()
     recovered: list[dict[str, Any]] = []
     pos = 0
     raw_len = len(raw)
+    unparsed_tail_len = 0
     while pos < raw_len:
         while pos < raw_len and raw[pos].isspace():
             pos += 1
@@ -439,11 +444,12 @@ def _extract_concatenated_json_events(err: Exception) -> list[dict[str, Any]]:
         try:
             obj, next_pos = decoder.raw_decode(raw, pos)
         except json.JSONDecodeError:
+            unparsed_tail_len = raw_len - pos
             break
         if isinstance(obj, dict):
             recovered.append(obj)
         pos = next_pos
-    return recovered
+    return recovered, unparsed_tail_len
 
 
 # Custom SSE streaming chat endpoint with heartbeat
@@ -572,6 +578,8 @@ async def chat_stream(request: Request):
             finally:
                 loop.call_soon_threadsafe(event_queue.put_nowait, None)
 
+        stream_recovered = False
+
         async def run_remote_agent():
             try:
                 from google.adk.errors.session_not_found_error import (
@@ -629,17 +637,42 @@ async def chat_stream(request: Request):
                         event = Event.model_validate(event_dict)
                         await event_queue.put(event)
             except Exception as e:
-                recovered_events = _extract_concatenated_json_events(e)
+                nonlocal stream_recovered
+                recovered_events, unparsed_tail_len = _extract_concatenated_json_events(e)
                 if recovered_events:
                     from google.adk.events.event import Event
 
-                    logger.warning(
-                        "Recovered %d concatenated JSON event(s) from Agent Runtime stream.",
-                        len(recovered_events),
-                    )
-                    for event_dict in recovered_events:
-                        event = Event.model_validate(event_dict)
-                        await event_queue.put(event)
+                    try:
+                        validated_events = [
+                            Event.model_validate(event_dict) for event_dict in recovered_events
+                        ]
+                    except Exception as val_err:
+                        logger.error(
+                            "Recovered JSON event validation failed (%s); forwarding original error.",
+                            val_err,
+                            exc_info=True,
+                        )
+                        logger.error(
+                            "Exception in run_remote_agent background thread: %s", e, exc_info=True
+                        )
+                        await event_queue.put(e)
+                    else:
+                        stream_recovered = True
+                        if unparsed_tail_len > 0:
+                            logger.warning(
+                                "Recovered %d concatenated JSON event(s) from Agent Runtime stream "
+                                "(%d trailing byte(s) unparsed; skipping cache write).",
+                                len(validated_events),
+                                unparsed_tail_len,
+                            )
+                        else:
+                            logger.warning(
+                                "Recovered %d concatenated JSON event(s) from Agent Runtime stream "
+                                "(skipping cache write).",
+                                len(validated_events),
+                            )
+                        for event in validated_events:
+                            await event_queue.put(event)
                 else:
                     logger.error(
                         "Exception in run_remote_agent background thread: %s", e, exc_info=True
@@ -812,7 +845,7 @@ async def chat_stream(request: Request):
                 except Exception:
                     pass
 
-        if cache_key and not client_disconnected and not had_error:
+        if cache_key and not client_disconnected and not had_error and not stream_recovered:
             final_text = "".join(accumulated_text_parts)
             if (
                 final_text.strip()
