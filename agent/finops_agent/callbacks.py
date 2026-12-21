@@ -372,6 +372,58 @@ class FinOpsTelemetryPlugin(BasePlugin):
         return tool_response
 
 
+_DETERMINISTIC_INBOUND_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        (
+            "why did our costs spike",
+            "run spend forensics",
+            "identify and analyze the recent cost anomalies",
+            "break down our gemini, ai, and cloud run spend",
+        ),
+        "root_cause_analyst",
+    ),
+    (
+        (
+            "run a 3-month cost forecast",
+            "query our bigquery billing export to show top spend drivers",
+            "show my top 3 cost drivers",
+        ),
+        "billing_explorer",
+    ),
+    (
+        ("run a cloud asset inventory scan across all projects to detect zombie resources",),
+        "infrastructure_auditor",
+    ),
+    (
+        ("recommend concrete cost optimisations, rightsizing, and spend controls",),
+        "cloud_advisor",
+    ),
+    (
+        (
+            "assess the alignment of our top cost-driving services against google cloud architectural best practices",
+        ),
+        "knowledge_assistant",
+    ),
+)
+
+_MULTI_DOMAIN_AUDIT_MARKERS: tuple[str, ...] = (
+    "full audit",
+    "comprehensive review",
+    "complete environment analysis",
+)
+
+
+def _match_deterministic_inbound_route(query: str) -> str | None:
+    """Return a target subagent name for known 1-click UI prompts, or None to use LLM routing."""
+    normalised = " ".join((query or "").strip().lower().split())
+    if not normalised or any(marker in normalised for marker in _MULTI_DOMAIN_AUDIT_MARKERS):
+        return None
+    for phrases, target_agent in _DETERMINISTIC_INBOUND_ROUTES:
+        if any(phrase in normalised for phrase in phrases):
+            return target_agent
+    return None
+
+
 async def before_model_bypass(
     callback_context: CallbackContext,
     **kwargs,
@@ -487,6 +539,28 @@ async def before_model_bypass(
                 new_part = types.Part(text=combined_text)
                 content = types.Content(role="model", parts=[new_part])
                 return LlmResponse(content=content)
+
+        # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts
+        if _get_event_role(last_ev) == "user" and not _has_function_responses(last_ev):
+            user_query = _extract_user_query_text(last_ev)
+            if target_agent := _match_deterministic_inbound_route(user_query):
+                logger.info(
+                    "Fast-path inbound routing: bypassing root_agent LLM call -> transfer_to_agent('%s').",
+                    target_agent,
+                )
+                return LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part(
+                                function_call=types.FunctionCall(
+                                    name="transfer_to_agent",
+                                    args={"agent_name": target_agent},
+                                )
+                            )
+                        ],
+                    )
+                )
 
     return None
 

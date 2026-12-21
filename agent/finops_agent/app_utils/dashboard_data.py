@@ -323,8 +323,8 @@ def get_actual_dashboard_metrics(
                 except Exception as e:
                     logger.error(f"Error querying telemetry elapsed days for forecast: {e}")
 
-            forecast = round((mtd_spend / elapsed_days) * days_in_month, 2)
-            mtd_spend = round(mtd_spend, 2)
+            forecast = round(max(0.0, (mtd_spend / elapsed_days) * days_in_month), 2)
+            mtd_spend = 0.0 if abs(mtd_spend) < 0.005 else round(mtd_spend, 2)
         except Exception as e:
             logger.error(f"Error querying monthly costs: {e}")
 

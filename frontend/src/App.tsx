@@ -1562,6 +1562,10 @@ export default function App() {
                   {(() => {
                     const anomaliesCount = Number(dashboardRenderData.anomaliesCount ?? 0);
                     const hasAnomalies = anomaliesCount > 0;
+                    const isCreditCoveredNet =
+                      displayedBasis === 'net' &&
+                      Number(dashboardRenderData.mtdGrossSpend ?? 0) > 0 &&
+                      Number(dashboardRenderData.mtdNetSpend ?? 0) <= 0.01;
                     return (
                       <div
                         className={hasAnomalies ? 'kpi-card anomaly' : 'kpi-card'}
@@ -1597,6 +1601,11 @@ export default function App() {
                             </>
                           )}
                         </div>
+                        {!hasAnomalies && isCreditCoveredNet && (
+                          <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '2px' }}>
+                            Credits cover 100% of spend
+                          </div>
+                        )}
                       </div>
                     );
                   })()}

@@ -507,3 +507,109 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
     await before_agent_clean_history(ctx_asym_b)
     assert len(ctx_asym_b.session.events) == 2
     assert ctx_asym_b.session.events[1] is fc_ev_b
+
+
+@pytest.mark.asyncio
+async def test_before_model_bypass_deterministic_inbound_fastpath():
+    """Verify known 1-click UI prompts bypass the inbound root_agent LLM call directly."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import _match_deterministic_inbound_route, before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    cases = [
+        (
+            "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas and matching telemetry.",
+            "root_cause_analyst",
+        ),
+        (
+            "Identify and analyze the recent cost anomalies and explain what caused them.",
+            "root_cause_analyst",
+        ),
+        (
+            "Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.",
+            "root_cause_analyst",
+        ),
+        (
+            "Run a 3-month cost forecast and explain any projected anomalies.",
+            "billing_explorer",
+        ),
+        (
+            "Query our BigQuery billing export to show top spend drivers and service utilization over the last 30 days.",
+            "billing_explorer",
+        ),
+        ("Show my top 3 cost drivers", "billing_explorer"),
+        (
+            "Run a Cloud Asset Inventory scan across all projects to detect zombie resources, unattached persistent disks, and unused storage.",
+            "infrastructure_auditor",
+        ),
+        (
+            "Recommend concrete cost optimisations, rightsizing, and spend controls for our top cost drivers.",
+            "cloud_advisor",
+        ),
+        (
+            "Assess the alignment of our top cost-driving services against Google Cloud architectural best practices and cost optimization guidelines.",
+            "knowledge_assistant",
+        ),
+    ]
+
+    for query, expected_agent in cases:
+        assert _match_deterministic_inbound_route(query) == expected_agent
+
+        ev = MagicMock()
+        ev.author = "user"
+        ev.role = "user"
+        ev.content = types.Content(role="user", parts=[types.Part(text=query)])
+        ev.get_function_calls.return_value = []
+        ev.get_function_responses.return_value = []
+
+        ctx = MagicMock(spec=CallbackContext)
+        ctx.agent_name = "root_agent"
+        ctx.user_id = "test-user@example.com"
+        ctx.state = {"allowed_projects": ["proj-1"]}
+        ctx.session = MagicMock(id="sess-fastpath", events=[ev])
+
+        resp = await before_model_bypass(ctx)
+        assert isinstance(resp, LlmResponse)
+        fc = resp.content.parts[0].function_call
+        assert fc is not None
+        assert fc.name == "transfer_to_agent"
+        assert fc.args == {"agent_name": expected_agent}
+
+    # Free-form and multi-domain prompts fall through to root_agent LLM routing
+    assert _match_deterministic_inbound_route("Can you explain how billing exports work?") is None
+    assert (
+        _match_deterministic_inbound_route(
+            "Run a full audit including why did our costs spike and zombie resources."
+        )
+        is None
+    )
+
+    # Return-trip subagent results still take precedence over inbound fast-path
+    consolidated_ev = MagicMock()
+    consolidated_ev.author = "user"
+    consolidated_ev.role = "user"
+    consolidated_ev.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=(
+                    "Why did our costs spike? "
+                    "[Context: Subagent 'root_cause_analyst' returned result:\nDone.]"
+                )
+            )
+        ],
+    )
+    consolidated_ev.get_function_calls.return_value = []
+    consolidated_ev.get_function_responses.return_value = []
+    ctx_return = MagicMock(spec=CallbackContext)
+    ctx_return.agent_name = "root_agent"
+    ctx_return.user_id = "test-user@example.com"
+    ctx_return.state = {"allowed_projects": ["proj-1"]}
+    ctx_return.session = MagicMock(id="sess-return", events=[consolidated_ev])
+    resp_return = await before_model_bypass(ctx_return)
+    assert isinstance(resp_return, LlmResponse)
+    assert resp_return.content.parts[0].function_call is None
+    assert "Done." in resp_return.content.parts[0].text

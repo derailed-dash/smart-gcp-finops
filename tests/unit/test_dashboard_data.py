@@ -488,3 +488,35 @@ def test_get_actual_dashboard_metrics_mom_fallback_uses_true_currency_delta(mock
     assert mover["delta"] == -25.0
     assert mover["deltaPct"] == round((-25.0 / 45.0) * 100.0, 1)
     assert mover["direction"] == "down"
+
+
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_clamps_negative_net_forecast_and_tiny_mtd(
+    mock_get_bq_client,
+):
+    """Verify net credit rounding slightly below zero clamps forecast to 0.0 and tiny MTD to 0.0."""
+    mock_client = MagicMock()
+    mock_get_bq_client.return_value = mock_client
+    now_utc = datetime.now(UTC)
+    ym = now_utc.strftime("%Y-%m")
+
+    month_row = MagicMock(
+        billing_month=ym,
+        monthly_cost=56.32,
+        monthly_net_cost=-0.004,
+        currency="GBP",
+    )
+
+    def query_side_effect(sql):
+        mock_job = MagicMock()
+        if "FORMAT_TIMESTAMP" in sql and "project.id" not in sql:
+            mock_job.result.return_value = [month_row]
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_client.query.side_effect = query_side_effect
+
+    metrics = get_actual_dashboard_metrics(cost_basis="net", client_day=21, client_month_days=31)
+    assert metrics["mtdSpend"] == 0.0
+    assert metrics["forecast"] == 0.0
