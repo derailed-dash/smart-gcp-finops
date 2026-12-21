@@ -84,5 +84,5 @@ def strip_force_refresh_directive(text: str) -> tuple[str, bool]:
     """Strips ``FORCE_REFRESH_TAG`` from query text and reports whether it was present."""
     if not text or FORCE_REFRESH_TAG not in text:
         return text, False
-    cleaned = text.replace(FORCE_REFRESH_TAG, "").strip()
+    cleaned = re.sub(rf"(?:\r?\n){{0,2}}{re.escape(FORCE_REFRESH_TAG)}", "", text).strip()
     return cleaned, True

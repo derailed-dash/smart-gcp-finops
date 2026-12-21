@@ -782,3 +782,11 @@ def test_cache_utils_settlement_cutoff_word_boundaries_and_dedupe():
     assert compute_project_scope_hash(["proj-a", "proj-a"]) == compute_project_scope_hash(
         ["proj-a"]
     )
+
+    # Mid-string [FORCE_REFRESH] strips preceding newline pair so canonical key matches exactly
+    from finops_agent.app_utils.cache_utils import strip_force_refresh_directive
+
+    guard = "\n\n[SECURITY CONSTRAINT: proj-a]"
+    cleaned, refreshed = strip_force_refresh_directive(f"Spike report\n\n[FORCE_REFRESH]{guard}")
+    assert refreshed is True
+    assert cleaned == f"Spike report{guard}"
