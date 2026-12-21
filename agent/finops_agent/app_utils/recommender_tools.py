@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 _PROJECT_ID_RE = re.compile(r"^[a-z0-9\-]+$")
 _LOCATION_RE = re.compile(r"^[a-z0-9\-]+$")
+_BQ_MULTI_REGIONS = frozenset({"eu", "us"})
 _CACHE_TTL_SECONDS = 120
 _MAX_PAGES_PER_RECOMMENDER = 5
 _THIRTY_DAYS_SECONDS = 30 * 86_400
@@ -177,12 +178,27 @@ def _list_active_recommendations(
             status = getattr(getattr(err, "resp", None), "status", None)
             if status in (400, 403, 404):
                 if status == 403:
+                    raw_content = getattr(err, "content", b"")
+                    body_text = (
+                        raw_content.decode("utf-8", errors="ignore")
+                        if isinstance(raw_content, (bytes, bytearray))
+                        else str(raw_content)
+                    )
+                    api_disabled = (
+                        "SERVICE_DISABLED" in body_text or "accessNotConfigured" in body_text
+                    )
+                    if api_disabled:
+                        notes.append(
+                            f"{project_id}: HTTP 403 API disabled on {recommender_id} ({location}) — "
+                            "enable recommender.googleapis.com (short-circuiting remaining "
+                            "recommenders for this project)."
+                        )
+                        return items, notes, True
                     notes.append(
                         f"{project_id}: HTTP 403 on {recommender_id} ({location}) — check "
-                        "recommender.googleapis.com is enabled and roles/recommender.viewer is "
-                        "granted (short-circuiting remaining recommenders for this project)."
+                        "roles/recommender.viewer or recommender-specific access."
                     )
-                    return items, notes, True
+                    return items, notes, False
                 notes.append(
                     f"{project_id}: HTTP {status} on {recommender_id} ({location}) — "
                     "recommender or location unsupported/unavailable."
@@ -273,9 +289,10 @@ def _scan_single_project(
 
 def _normalise_locations(
     locations: list[str] | None,
-) -> tuple[list[str], list[str], list[str]]:
-    """Resolves validated regional and BigQuery recommender locations plus any invalid entries."""
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Resolves validated regional and BigQuery recommender locations, invalid entries, and truncation notes."""
     invalid: list[str] = []
+    trunc_notes: list[str] = []
     if locations:
         cleaned: list[str] = []
         for loc in locations:
@@ -287,9 +304,20 @@ def _normalise_locations(
                 continue
             if val not in cleaned:
                 cleaned.append(val)
-        regional = cleaned[:4]
+        regional_candidates = [loc for loc in cleaned if loc not in _BQ_MULTI_REGIONS]
+        if len(regional_candidates) > 4:
+            trunc_notes.append(
+                f"Capped regional recommender locations to first 4 of {len(regional_candidates)}: "
+                f"{', '.join(regional_candidates[:4])}."
+            )
+        if len(cleaned) > 3:
+            trunc_notes.append(
+                f"Capped BigQuery recommender locations to first 3 of {len(cleaned)}: "
+                f"{', '.join(cleaned[:3])}."
+            )
+        regional = regional_candidates[:4]
         bq = cleaned[:3]
-        return regional, bq, invalid
+        return regional, bq, invalid, trunc_notes
 
     default_region = (settings.google_cloud_region or "europe-west1").strip().lower()
     regional = [default_region] if _LOCATION_RE.fullmatch(default_region) else ["europe-west1"]
@@ -307,7 +335,7 @@ def _normalise_locations(
             break
     if not bq:
         bq = ["eu", "us"]
-    return regional, bq, invalid
+    return regional, bq, invalid, trunc_notes
 
 
 def get_cloud_recommendations(
@@ -356,6 +384,11 @@ def get_cloud_recommendations(
                 continue
             if candidate not in target_projects:
                 target_projects.append(candidate)
+        if len(target_projects) > 5:
+            input_notes.append(
+                f"Capped checked projects to first 5 of {len(target_projects)}: "
+                f"{', '.join(target_projects[:5])}."
+            )
         target_projects = target_projects[:5]
         if not target_projects:
             return {
@@ -375,9 +408,10 @@ def get_cloud_recommendations(
         )
         target_projects = recent_top[:5] if recent_top else sorted(allowed_projects)[:5]
 
-    regional_locs, bq_locs, invalid_locs = _normalise_locations(locations)
+    regional_locs, bq_locs, invalid_locs, loc_trunc_notes = _normalise_locations(locations)
     for bad_loc in invalid_locs:
         input_notes.append(f"Ignored invalid location '{bad_loc}'.")
+    input_notes.extend(loc_trunc_notes)
     if not regional_locs and not bq_locs:
         return {
             "status": "invalid_locations",
@@ -391,7 +425,8 @@ def get_cloud_recommendations(
 
     all_checked_locations = list(dict.fromkeys([*regional_locs, *bq_locs]))
 
-    # 120s stable-key session cache (checked strictly after fail-closed scoping)
+    # 120s stable-key session cache (checked strictly after fail-closed scoping;
+    # caller-specific input_notes stay outside the cached dict to prevent bleed).
     state = getattr(tool_context, "state", None)
     key_raw = (
         f"{','.join(sorted(target_projects))}|{','.join(sorted(regional_locs))}|"
@@ -407,7 +442,10 @@ def get_cloud_recommendations(
                 logger.info(
                     "[BLACKBOARD HIT] Reusing cached Cloud Recommender results '%s'.", cache_key
                 )
-                return cached
+                return {
+                    **cached,
+                    "api_notes": list(dict.fromkeys([*input_notes, *cached.get("api_notes", [])])),
+                }
 
     if not target_projects:
         return {
@@ -435,7 +473,7 @@ def get_cloud_recommendations(
         }
 
     all_recs: list[dict[str, Any]] = []
-    api_notes: list[str] = list(input_notes)
+    scan_notes: list[str] = []
 
     if len(target_projects) == 1:
         recs, notes = _scan_single_project(
@@ -445,9 +483,12 @@ def get_cloud_recommendations(
             creds=creds,
         )
         all_recs.extend(recs)
-        api_notes.extend(notes)
+        scan_notes.extend(notes)
     else:
-        with ThreadPoolExecutor(max_workers=min(5, len(target_projects))) as executor:
+        executor = ThreadPoolExecutor(max_workers=min(5, len(target_projects)))
+        timed_out = False
+        deadline = time.monotonic() + _PROJECT_SCAN_TIMEOUT_SECONDS
+        try:
             futures = [
                 (
                     pid,
@@ -463,16 +504,32 @@ def get_cloud_recommendations(
                 for pid in target_projects
             ]
             for pid, fut in futures:
+                remaining = max(0.0, deadline - time.monotonic())
                 try:
-                    recs, notes = fut.result(timeout=_PROJECT_SCAN_TIMEOUT_SECONDS)
+                    recs, notes = fut.result(timeout=remaining)
                     all_recs.extend(recs)
-                    api_notes.extend(notes)
+                    scan_notes.extend(notes)
+                except TimeoutError:
+                    timed_out = True
+                    logger.warning("Recommender scan timed out for %s", pid)
+                    scan_notes.append(
+                        f"{pid}: recommender scan exceeded {_PROJECT_SCAN_TIMEOUT_SECONDS}s deadline."
+                    )
                 except Exception as err:
                     logger.warning("Recommender scan failed for %s: %s", pid, err)
-                    api_notes.append(f"{pid}: recommender scan timed out or failed: {err}")
+                    scan_notes.append(f"{pid}: recommender scan failed: {err}")
+        finally:
+            executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
-    # Deduplicate notes while preserving order
-    deduped_notes = list(dict.fromkeys(api_notes))
+    currencies = {str(r.get("currency") or "USD") for r in all_recs}
+    mixed_currencies = len(currencies) > 1
+    if mixed_currencies:
+        scan_notes.append(
+            f"Recommendations span multiple currencies ({', '.join(sorted(currencies))}); "
+            "savings ordering is numeric and not FX-normalised."
+        )
+
+    deduped_scan_notes = list(dict.fromkeys(scan_notes))
 
     all_recs.sort(
         key=lambda r: (
@@ -488,8 +545,9 @@ def get_cloud_recommendations(
         "checked_projects": target_projects,
         "checked_locations": all_checked_locations,
         "recommendations_count": len(all_recs),
+        "mixed_currencies": mixed_currencies,
         "recommendations": all_recs,
-        "api_notes": deduped_notes,
+        "api_notes": deduped_scan_notes,
         "cached_at": now,
     }
 
@@ -497,4 +555,7 @@ def get_cloud_recommendations(
         state[cache_key] = result
         logger.info("[BLACKBOARD WRITE] Saved '%s' to session state.", cache_key)
 
-    return result
+    return {
+        **result,
+        "api_notes": list(dict.fromkeys([*input_notes, *deduped_scan_notes])),
+    }

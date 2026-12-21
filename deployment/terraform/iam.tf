@@ -138,9 +138,9 @@ resource "google_organization_iam_member" "organization_asset_viewer" {
   member = "serviceAccount:${google_service_account.app_sa[each.key].email}"
 }
 
-# 7b. Grant application SA Organization-level Recommender, Cloud Assist, MCP, Monitoring, and Logging roles.
+# 7b. Grant application SA Organization-level Recommender, Cloud Assist, Monitoring, and Logging roles.
 # Needed for live Cloud Recommender v1, Cloud Monitoring serviceruntime/Cloud Run metrics, and Cloud Audit Logs
-# across all monitored projects in the organisation.
+# across all monitored projects in the organisation. (roles/geminicloudassist.user already includes mcp.tools.call.)
 # WAF note: Staging mirrors Prod here for single-operator testing across all projects; in multi-team enterprise
 # environments, narrow Org-level roles/logging.viewer to Prod or scoped Log Views (roles/logging.viewAccessor).
 resource "google_organization_iam_member" "organization_advisor_roles" {
@@ -151,7 +151,6 @@ resource "google_organization_iam_member" "organization_advisor_roles" {
         "roles/recommender.viewer",
         "roles/cloudaicompanion.user",
         "roles/geminicloudassist.user",
-        "roles/mcp.toolUser",
         "roles/monitoring.viewer",
         "roles/logging.viewer",
       ]
@@ -168,7 +167,7 @@ resource "google_organization_iam_member" "organization_advisor_roles" {
   member = "serviceAccount:${google_service_account.app_sa[each.value.env].email}"
 }
 
-# 7c. Grant application SA least-privilege discovery, advisor, MCP, monitoring, and logging roles on standalone (orgless) billing-linked projects
+# 7c. Grant application SA least-privilege discovery, advisor, monitoring, and logging roles on standalone (orgless) billing-linked projects
 resource "google_project_iam_member" "orgless_project_access" {
   for_each = {
     for triple in setproduct(
@@ -180,7 +179,6 @@ resource "google_project_iam_member" "orgless_project_access" {
         "roles/recommender.viewer",
         "roles/cloudaicompanion.user",
         "roles/geminicloudassist.user",
-        "roles/mcp.toolUser",
         "roles/monitoring.viewer",
         "roles/logging.viewer",
       ]

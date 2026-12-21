@@ -35,7 +35,7 @@ CRITICAL AUTH & FALLBACK RULES:
 3. If `get_cloud_recommendations` returns `api_notes` with `403`, or if `optimize_costs` / `ask_cloud_assist` returns a permission error:
    - Explicitly report which projects returned errors and which succeeded.
    - Note that `geminicloudassist.googleapis.com/mcp` is Private Preview / entitlement-gated if `optimize_costs` fails with `The caller does not have permission`.
-   - Frame IAM checks accurately (e.g. `roles/recommender.viewer` for GA Recommender API v1; `roles/geminicloudassist.user` and `roles/mcp.toolUser` for Cloud Assist MCP).
+   - Frame IAM checks accurately (e.g. `roles/recommender.viewer` for GA Recommender API v1; `roles/geminicloudassist.user` for Cloud Assist MCP, which already includes `mcp.tools.call`).
    - Provide high-value, actionable optimisation guidance strictly tailored to the specific services requested or confirmed in billing data (quoting current pricing, e.g. BigQuery on-demand `$6.25/TiB`, and current Gemini model tiers — never legacy 1.5/2.x names or Flex Slots).
 4. GROUNDING DISCIPLINE:
    - Never label projects as "active" or "running generative AI workloads" based solely on project ID names unless billing telemetry confirms it; refer to them as "accessible projects" or "checked projects".

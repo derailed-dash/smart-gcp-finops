@@ -197,11 +197,12 @@ def test_get_cloud_recommendations_handles_http_errors_and_caches():
         assert any("HTTP 404" in n for n in res1["api_notes"])
         assert mock_build.call_count == 1
 
-        # Second call within 120s hits session cache
+        # Second call within 120s hits session cache (returns fresh copy with matching fields)
         res2 = get_cloud_recommendations(
             project_ids=["proj-a"], locations=["europe-west1"], tool_context=ctx
         )
-        assert res2 is res1
+        assert res2["recommendations"] == res1["recommendations"]
+        assert res2["api_notes"] == res1["api_notes"]
         assert mock_build.call_count == 1
 
         # Expire cache and verify re-query happens
@@ -261,12 +262,12 @@ def test_get_cloud_recommendations_fails_closed_when_allowed_projects_is_none():
     mock_build.assert_not_called()
 
 
-def test_get_cloud_recommendations_circuit_breaks_on_403():
-    """Verify a project-level 403 stops remaining recommenders for that project."""
-    ctx = _make_ctx(["proj-a"])
+def test_get_cloud_recommendations_circuit_breaks_only_on_service_disabled():
+    """Verify SERVICE_DISABLED 403 short-circuits the project, while recommender-specific 403 does not."""
+    ctx_disabled = _make_ctx(["proj-a"])
     mock_service = MagicMock()
     list_mock = mock_service.projects.return_value.locations.return_value.recommenders.return_value.recommendations.return_value.list
-    list_mock.return_value.execute.side_effect = _http_error(403, "Forbidden")
+    list_mock.return_value.execute.side_effect = _http_error(403, "SERVICE_DISABLED: API off")
 
     with (
         patch("finops_agent.app_utils.recommender_tools.get_credentials", return_value=MagicMock()),
@@ -276,12 +277,33 @@ def test_get_cloud_recommendations_circuit_breaks_on_403():
         ),
     ):
         res = get_cloud_recommendations(
-            project_ids=["proj-a"], locations=["europe-west1"], tool_context=ctx
+            project_ids=["proj-a"], locations=["europe-west1"], tool_context=ctx_disabled
         )
 
     assert res["status"] == "ok"
     assert list_mock.call_count == 1
     assert any("short-circuiting" in n for n in res["api_notes"])
+
+    # Scoped permission 403 (no SERVICE_DISABLED) must still check remaining recommenders
+    ctx_scoped = _make_ctx(["proj-b"])
+    mock_service2 = MagicMock()
+    list_mock2 = mock_service2.projects.return_value.locations.return_value.recommenders.return_value.recommendations.return_value.list
+    list_mock2.return_value.execute.side_effect = _http_error(403, "PERMISSION_DENIED")
+
+    with (
+        patch("finops_agent.app_utils.recommender_tools.get_credentials", return_value=MagicMock()),
+        patch(
+            "finops_agent.app_utils.recommender_tools.build_google_api_client",
+            return_value=mock_service2,
+        ),
+    ):
+        res2 = get_cloud_recommendations(
+            project_ids=["proj-b"], locations=["europe-west1"], tool_context=ctx_scoped
+        )
+
+    assert res2["status"] == "ok"
+    assert list_mock2.call_count > 1
+    assert not any("short-circuiting" in n for n in res2["api_notes"])
 
 
 def test_get_cloud_recommendations_parallel_partial_failure_isolation():
@@ -379,3 +401,127 @@ def test_get_cloud_recommendations_auto_discovers_projects_and_handles_cred_erro
     assert res_cred["status"] == "credentials_error"
     assert res_cred["checked_projects"] == ["proj-a", "proj-b"]
     assert any("ADC unavailable" in n for n in res_cred["api_notes"])
+
+
+def test_get_cloud_recommendations_isolates_input_notes_from_cache():
+    """Verify caller-specific input_notes never bleed into or vanish across cache hits."""
+    ctx = _make_ctx(["proj-a"])
+    mock_service = MagicMock()
+    mock_service.projects.return_value.locations.return_value.recommenders.return_value.recommendations.return_value.list.return_value.execute.return_value = {
+        "recommendations": []
+    }
+
+    with (
+        patch("finops_agent.app_utils.recommender_tools.get_credentials", return_value=MagicMock()),
+        patch(
+            "finops_agent.app_utils.recommender_tools.build_google_api_client",
+            return_value=mock_service,
+        ) as mock_build,
+    ):
+        res1 = get_cloud_recommendations(
+            project_ids=["proj-a", "proj-secret"],
+            locations=["europe-west1"],
+            tool_context=ctx,
+        )
+        assert any("proj-secret" in n for n in res1["api_notes"])
+
+        # Clean follow-up call hits cache and MUST NOT see 'proj-secret'
+        res2 = get_cloud_recommendations(
+            project_ids=["proj-a"],
+            locations=["europe-west1"],
+            tool_context=ctx,
+        )
+        assert mock_build.call_count == 1
+        assert not any("proj-secret" in n for n in res2["api_notes"])
+
+        # Cache-hitting call with a new out-of-scope project keeps its own note
+        res3 = get_cloud_recommendations(
+            project_ids=["proj-a", "proj-other-secret"],
+            locations=["europe-west1"],
+            tool_context=ctx,
+        )
+        assert mock_build.call_count == 1
+        assert any("proj-other-secret" in n for n in res3["api_notes"])
+        assert not any("proj-secret" in n for n in res3["api_notes"])
+
+
+def test_get_cloud_recommendations_excludes_bq_multiregions_and_notes_truncation_and_currencies():
+    """Verify eu/us skip regional recommenders, caps emit notes, and mixed currencies are flagged."""
+    allowed = ["p1", "p2", "p3", "p4", "p5", "p6"]
+    ctx = _make_ctx(allowed)
+    mock_service = MagicMock()
+    list_mock = mock_service.projects.return_value.locations.return_value.recommenders.return_value.recommendations.return_value.list
+    seen_parents: list[str] = []
+
+    def fake_list(**kwargs):
+        parent = kwargs["parent"]
+        seen_parents.append(parent)
+        req = MagicMock()
+        if (
+            "projects/p1/locations/europe-west1/recommenders/google.run.service.CostRecommender"
+            in parent
+        ):
+            req.execute.return_value = {
+                "recommendations": [
+                    {
+                        "priority": "P2",
+                        "description": "USD saving",
+                        "primaryImpact": {
+                            "category": "COST",
+                            "costProjection": {"cost": {"currencyCode": "USD", "units": "-10"}},
+                        },
+                    }
+                ]
+            }
+        elif (
+            "projects/p2/locations/europe-west1/recommenders/google.run.service.CostRecommender"
+            in parent
+        ):
+            req.execute.return_value = {
+                "recommendations": [
+                    {
+                        "priority": "P2",
+                        "description": "GBP saving",
+                        "primaryImpact": {
+                            "category": "COST",
+                            "costProjection": {"cost": {"currencyCode": "GBP", "units": "-20"}},
+                        },
+                    }
+                ]
+            }
+        else:
+            req.execute.return_value = {"recommendations": []}
+        return req
+
+    list_mock.side_effect = fake_list
+
+    with (
+        patch("finops_agent.app_utils.recommender_tools.get_credentials", return_value=MagicMock()),
+        patch(
+            "finops_agent.app_utils.recommender_tools.build_google_api_client",
+            return_value=mock_service,
+        ),
+    ):
+        res = get_cloud_recommendations(
+            project_ids=allowed,
+            locations=[
+                "eu",
+                "us",
+                "europe-west1",
+                "us-central1",
+                "asia-east1",
+                "europe-west2",
+                "europe-west4",
+            ],
+            tool_context=ctx,
+        )
+
+    assert res["mixed_currencies"] is True
+    assert any("multiple currencies" in n for n in res["api_notes"])
+    assert any("first 5 of 6" in n for n in res["api_notes"])
+    assert any("first 4 of 5" in n for n in res["api_notes"])
+    assert any("first 3 of 7" in n for n in res["api_notes"])
+    assert not any(
+        ("/locations/eu/" in p or "/locations/us/" in p) and "google.run." in p
+        for p in seen_parents
+    )

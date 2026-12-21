@@ -202,7 +202,7 @@ The FinSavant system relies on a multi-project GCP architecture to isolate opera
 - **Cross-Project BigQuery Cost Analysis**: Neither staging nor production copies billing data into their own projects. Instead, both the staging Service Account (`smart-gcp-finops-app@finops-admin-dev...`) and the production Service Account (`smart-gcp-finops-app@finops-admin-prd...`) are granted `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the Central Billing Project. The ADK agent uses the native `BigQueryToolset` with Application Default Credentials (ADC) to interact with BigQuery directly, with query execution quota routed through the quota project by passing the central billing project in the client credentials, so query processing quotas and costs are billed to the central project.
 - **Billing Account Discovery**: The Service Accounts are granted `roles/billing.viewer` at the **GCP Billing Account** level to dynamically discover which projects are currently linked to the billing footprint.
 - **Cloud Asset Inventory Inspection**: The Service Accounts are granted `roles/cloudasset.viewer` at the Organization level (for all org projects) and `roles/cloudasset.viewer` + `roles/browser` on standalone/orgless projects listed in `orgless_monitored_project_ids` (`roles/browser` is required so `projects.list(filter="lifecycleState:ACTIVE")` does not prune orgless projects back out).
-- **Cloud Assist, Recommender, Monitoring & Logging Access**: The Service Accounts are granted `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, and `roles/logging.viewer` at the Organization level and on each monitored orgless project (plus `roles/mcp.toolUser` and `roles/geminicloudassist.user` on the deploy projects) for live GA Cloud Recommender v1 insights, Cloud Monitoring `serviceruntime`/Cloud Run probes, and Cloud Audit Log forensics. *(In multi-team enterprise environments, narrow Org-level `roles/logging.viewer` to Prod or scoped Log Views.)* See the canonical [IAM Permissions Matrix](../deployment/README.md#finops-permissions--roles).
+- **Cloud Assist, Recommender, Monitoring & Logging Access**: The Service Accounts are granted `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/monitoring.viewer`, and `roles/logging.viewer` at the Organization level and on each monitored orgless project (plus `roles/geminicloudassist.user` on the deploy projects; it already includes `mcp.tools.call`) for live GA Cloud Recommender v1 insights, Cloud Monitoring `serviceruntime`/Cloud Run probes, and Cloud Audit Log forensics. *(In multi-team enterprise environments, narrow Org-level `roles/logging.viewer` to Prod or scoped Log Views.)* See the canonical [IAM Permissions Matrix](../deployment/README.md#finops-permissions--roles).
 
 #### 3. API Rate Limiting & Denial of Wallet (DoW) Protection
 
@@ -362,8 +362,8 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 - **User Prompts**: `"Optimize active resources"`, `"How can I reduce Cloud Run / Vertex AI costs?"`.
 - **Target Subagent**: `CloudAdvisor` (`mode="task"`, Model: `gemini-helium`, Thinking: `LOW`).
 - **Expected Tool Trajectory**:
-  1. `get_session_value(key='allowed_projects')`
-  2. `cloud_assist_mcp_ask_cloud_assist(prompt=...)` or `cloud_assist_mcp_investigate_issue(...)`
+  1. `get_cloud_recommendations(project_ids=[...], locations=[...])` (GA Cloud Recommender API v1, primary)
+  2. *(Optional)* `optimize_costs` / `investigate_issue` (Gemini Cloud Assist MCP — Private Preview / entitlement-gated)
   3. `finish_task(result=...)`
 - **Data & Output Contract**:
   - Must inspect discovered active services/projects from context to provide tailored optimization advice rather than generic unconfigured boilerplate.
