@@ -310,13 +310,14 @@ def _normalise_locations(
                 f"Capped regional recommender locations to first 4 of {len(regional_candidates)}: "
                 f"{', '.join(regional_candidates[:4])}."
             )
-        if len(cleaned) > 3:
+        bq_candidates = [loc for loc in cleaned if loc in _BQ_MULTI_REGIONS] + regional_candidates
+        if len(bq_candidates) > 3:
             trunc_notes.append(
-                f"Capped BigQuery recommender locations to first 3 of {len(cleaned)}: "
-                f"{', '.join(cleaned[:3])}."
+                f"Capped BigQuery recommender locations to first 3 of {len(bq_candidates)}: "
+                f"{', '.join(bq_candidates[:3])}."
             )
         regional = regional_candidates[:4]
-        bq = cleaned[:3]
+        bq = bq_candidates[:3]
         return regional, bq, invalid, trunc_notes
 
     default_region = (settings.google_cloud_region or "europe-west1").strip().lower()
@@ -475,51 +476,41 @@ def get_cloud_recommendations(
     all_recs: list[dict[str, Any]] = []
     scan_notes: list[str] = []
 
-    if len(target_projects) == 1:
-        recs, notes = _scan_single_project(
-            target_projects[0],
-            regional_locations=regional_locs,
-            bq_locations=bq_locs,
-            creds=creds,
-        )
-        all_recs.extend(recs)
-        scan_notes.extend(notes)
-    else:
-        executor = ThreadPoolExecutor(max_workers=min(5, len(target_projects)))
-        timed_out = False
-        deadline = time.monotonic() + _PROJECT_SCAN_TIMEOUT_SECONDS
-        try:
-            futures = [
-                (
+    executor = ThreadPoolExecutor(max_workers=min(5, len(target_projects)))
+    timed_out = False
+    deadline = time.monotonic() + _PROJECT_SCAN_TIMEOUT_SECONDS
+    try:
+        futures = [
+            (
+                pid,
+                executor.submit(
+                    copy_context().run,
+                    _scan_single_project,
                     pid,
-                    executor.submit(
-                        copy_context().run,
-                        _scan_single_project,
-                        pid,
-                        regional_locations=regional_locs,
-                        bq_locations=bq_locs,
-                        creds=creds,
-                    ),
+                    regional_locations=regional_locs,
+                    bq_locations=bq_locs,
+                    creds=creds,
+                ),
+            )
+            for pid in target_projects
+        ]
+        for pid, fut in futures:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                recs, notes = fut.result(timeout=remaining)
+                all_recs.extend(recs)
+                scan_notes.extend(notes)
+            except TimeoutError:
+                timed_out = True
+                logger.warning("Recommender scan timed out for %s", pid)
+                scan_notes.append(
+                    f"{pid}: recommender scan exceeded {_PROJECT_SCAN_TIMEOUT_SECONDS}s deadline."
                 )
-                for pid in target_projects
-            ]
-            for pid, fut in futures:
-                remaining = max(0.0, deadline - time.monotonic())
-                try:
-                    recs, notes = fut.result(timeout=remaining)
-                    all_recs.extend(recs)
-                    scan_notes.extend(notes)
-                except TimeoutError:
-                    timed_out = True
-                    logger.warning("Recommender scan timed out for %s", pid)
-                    scan_notes.append(
-                        f"{pid}: recommender scan exceeded {_PROJECT_SCAN_TIMEOUT_SECONDS}s deadline."
-                    )
-                except Exception as err:
-                    logger.warning("Recommender scan failed for %s: %s", pid, err)
-                    scan_notes.append(f"{pid}: recommender scan failed: {err}")
-        finally:
-            executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+            except Exception as err:
+                logger.warning("Recommender scan failed for %s: %s", pid, err)
+                scan_notes.append(f"{pid}: recommender scan failed: {err}")
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     currencies = {str(r.get("currency") or "USD") for r in all_recs}
     mixed_currencies = len(currencies) > 1

@@ -142,7 +142,9 @@ resource "google_organization_iam_member" "organization_asset_viewer" {
 # Needed for live Cloud Recommender v1, Cloud Monitoring serviceruntime/Cloud Run metrics, and Cloud Audit Logs
 # across all monitored projects in the organisation. (roles/geminicloudassist.user already includes mcp.tools.call.)
 # WAF note: Staging mirrors Prod here for single-operator testing across all projects; in multi-team enterprise
-# environments, narrow Org-level roles/logging.viewer to Prod or scoped Log Views (roles/logging.viewAccessor).
+# environments, narrow Org-level roles/logging.viewer (to Prod or scoped Log Views via roles/logging.viewAccessor)
+# and roles/geminicloudassist.user (which also grants storage.objects.get/list, cloudbuild.builds.get/list, and
+# App Hub / Design Center write permissions — scope it to deploy/quota projects or a narrower custom role).
 resource "google_organization_iam_member" "organization_advisor_roles" {
   for_each = {
     for pair in setproduct(

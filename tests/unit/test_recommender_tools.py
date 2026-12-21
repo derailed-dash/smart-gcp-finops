@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from finops_agent.app_utils.recommender_tools import (
     _cost_dict_to_monthly_savings,
+    _normalise_locations,
     get_cloud_recommendations,
 )
 from googleapiclient.errors import HttpError
@@ -524,4 +525,18 @@ def test_get_cloud_recommendations_excludes_bq_multiregions_and_notes_truncation
     assert not any(
         ("/locations/eu/" in p or "/locations/us/" in p) and "google.run." in p
         for p in seen_parents
+    )
+
+
+def test_normalise_locations_prioritises_bq_multiregions():
+    """Verify eu/us multi-regions are prioritised ahead of regional locations for BigQuery."""
+    regional, bq, invalid, trunc_notes = _normalise_locations(
+        ["europe-west1", "europe-west2", "us-central1", "eu", "us"]
+    )
+    assert regional == ["europe-west1", "europe-west2", "us-central1"]
+    assert bq == ["eu", "us", "europe-west1"]
+    assert invalid == []
+    assert any(
+        "Capped BigQuery recommender locations to first 3 of 5: eu, us, europe-west1." in n
+        for n in trunc_notes
     )
