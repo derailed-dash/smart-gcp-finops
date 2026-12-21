@@ -1,7 +1,11 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { mapToolNameToFriendlyName } from './utils/toolMappings'
 import { formatChatAsMarkdown } from './utils/chatExport'
-import { copyTextToClipboard, formatSignedCurrency } from './utils/formatters'
+import {
+  copyTextToClipboard,
+  formatSignedCurrency,
+  formatUnsignedCurrency,
+} from './utils/formatters'
 import ForensicsPanel from './components/ForensicsPanel'
 import { 
   Send, 
@@ -459,7 +463,7 @@ export default function App() {
       // Handle Bullet Lists
       if (trimmed.startsWith('* ') || trimmed.startsWith('- ') || trimmed.startsWith('+ ')) {
         if (inOrderedList) { inOrderedList = false; processedLines.push('</ol>'); }
-        const bulletContent = trimmed.replace(/^[\s]*[*-+]\s+/, '')
+        const bulletContent = trimmed.replace(/^[\s]*[*+-]\s+/, '')
         let prefix = ''
         if (!inList) {
           inList = true
@@ -1232,9 +1236,11 @@ export default function App() {
         <footer className="input-area">
           <div className="input-container" style={{ marginBottom: '8px' }}>
             <input 
+              id="chat-prompt-input"
+              name="chatPrompt"
               type="text" 
               className="chat-input"
-              placeholder="Ask about your GCP costs, anomalies, or zombie assets..."
+              placeholder="Ask about GCP costs, spikes, or savings..."
               value={inputText}
               onChange={e => setInputText(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleSendMessage(inputText)}
@@ -1518,7 +1524,7 @@ export default function App() {
                     title="Click to view Cost Explorer"
                   >
                     <div className="kpi-label">Month-to-Date Spend ({displayedBasis === 'net' ? 'Net' : 'Gross'})</div>
-                    <div className="kpi-value">{currencySymbol}{Number(dashboardRenderData.mtdSpend ?? 0).toLocaleString()}</div>
+                    <div className="kpi-value">{formatUnsignedCurrency(Number(dashboardRenderData.mtdSpend ?? 0), currencySymbol)}</div>
                     <div className="kpi-trend down">
                       <TrendingDown size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
                       {Number(dashboardRenderData.mtdChange ?? 0)}% vs last month
@@ -1549,36 +1555,51 @@ export default function App() {
                     title="Click to have Copilot run a cost forecast"
                   >
                     <div className="kpi-label">Forecasted Spend</div>
-                    <div className="kpi-value">{currencySymbol}{Number(dashboardRenderData.forecast ?? 0).toLocaleString()}</div>
+                    <div className="kpi-value">{formatUnsignedCurrency(Number(dashboardRenderData.forecast ?? 0), currencySymbol)}</div>
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>{dashboardRenderData.forecastLabel || 'Projected end-of-month'}</div>
                   </div>
 
-                  <div 
-                    className="kpi-card anomaly" 
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Analyse active cost anomalies"
-                    style={{ borderColor: 'rgba(239, 68, 68, 0.2)' }}
-                    onClick={() => {
-                      if (!isStreaming) {
-                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
-                      }
-                    }}
-                    onKeyDown={e => {
-                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
-                        e.preventDefault();
-                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
-                      }
-                    }}
-                    title="Click to have Copilot analyze active anomalies"
-                  >
-                    <div className="kpi-label" style={{ color: 'var(--color-error)' }}>Active Anomalies</div>
-                    <div className="kpi-value text-glow-red">{Number(dashboardRenderData.anomaliesCount ?? 0)}</div>
-                    <div className="kpi-trend up" style={{ color: 'var(--color-error)' }}>
-                      <TrendingUp size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
-                      Requires Review
-                    </div>
-                  </div>
+                  {(() => {
+                    const anomaliesCount = Number(dashboardRenderData.anomaliesCount ?? 0);
+                    const hasAnomalies = anomaliesCount > 0;
+                    return (
+                      <div
+                        className={hasAnomalies ? 'kpi-card anomaly' : 'kpi-card'}
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Analyse active cost anomalies"
+                        style={hasAnomalies ? { borderColor: 'rgba(239, 68, 68, 0.2)' } : undefined}
+                        onClick={() => {
+                          if (!isStreaming) {
+                            handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                          }
+                        }}
+                        onKeyDown={e => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                            e.preventDefault();
+                            handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                          }
+                        }}
+                        title="Click to have Copilot analyze active anomalies"
+                      >
+                        <div className="kpi-label" style={{ color: hasAnomalies ? 'var(--color-error)' : 'var(--color-primary)' }}>Active Anomalies</div>
+                        <div className={`kpi-value ${hasAnomalies ? 'text-glow-red' : 'text-glow-emerald'}`}>{anomaliesCount}</div>
+                        <div className="kpi-trend" style={{ color: hasAnomalies ? 'var(--color-error)' : 'var(--color-primary)' }}>
+                          {hasAnomalies ? (
+                            <>
+                              <TrendingUp size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
+                              Requires Review
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
+                              All Clear
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div 
                     className="kpi-card"
@@ -1747,14 +1768,16 @@ export default function App() {
                       {hasSpikes && recentSpikes.map((d: any, i: number) => {
                         const x = (i / Math.max(recentSpikes.length - 1, 1)) * 645 + 45
                         const slotWidth = 645 / Math.max(recentSpikes.length - 1, 1)
+                        const hitLeft = Math.max(45, x - slotWidth / 2)
+                        const hitRight = Math.min(690, x + slotWidth / 2)
                         const dayTotal = topServices.reduce((sum, k) => sum + (Number(d[k]) || 0), 0)
                         const isIsoDate = typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
                         return (
                           <rect
                             key={`hit-${i}`}
-                            x={x - slotWidth / 2}
+                            x={hitLeft}
                             y="12"
-                            width={Math.max(slotWidth, 12)}
+                            width={Math.max(hitRight - hitLeft, 12)}
                             height="190"
                             fill="transparent"
                             role={dayTotal > 0 && isIsoDate ? 'button' : undefined}
