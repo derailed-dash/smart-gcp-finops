@@ -138,12 +138,25 @@ resource "google_organization_iam_member" "organization_asset_viewer" {
   member = "serviceAccount:${google_service_account.app_sa[each.key].email}"
 }
 
-# 7b. Grant application SA Organization-level Recommender and Cloud Assist roles for live optimize_costs insights.
-# Note: roles/cloudaicompanion.user grants geminicloudassist.agents.invoke; mcp.tools.call comes from
-# roles/geminicloudassist.user on the deploy projects (var.app_sa_roles, used as x-goog-user-project).
+# 7b. Grant application SA Organization-level Recommender, Cloud Assist, Monitoring, and Logging roles.
+# Needed for live Cloud Recommender v1, Cloud Monitoring serviceruntime/Cloud Run metrics, and Cloud Audit Logs
+# across all monitored projects in the organisation. (roles/geminicloudassist.user already includes mcp.tools.call.)
+# WAF note: Staging mirrors Prod here for single-operator testing across all projects; in multi-team enterprise
+# environments, narrow Org-level roles/logging.viewer (to Prod or scoped Log Views via roles/logging.viewAccessor)
+# and roles/geminicloudassist.user (which also grants storage.objects.get/list, cloudbuild.builds.get/list, and
+# App Hub / Design Center write permissions — scope it to deploy/quota projects or a narrower custom role).
 resource "google_organization_iam_member" "organization_advisor_roles" {
   for_each = {
-    for pair in setproduct(keys(local.deploy_project_ids), ["roles/recommender.viewer", "roles/cloudaicompanion.user"]) :
+    for pair in setproduct(
+      keys(local.deploy_project_ids),
+      [
+        "roles/recommender.viewer",
+        "roles/cloudaicompanion.user",
+        "roles/geminicloudassist.user",
+        "roles/monitoring.viewer",
+        "roles/logging.viewer",
+      ]
+    ) :
     "${pair[0]}-${pair[1]}" => {
       env  = pair[0]
       role = pair[1]
@@ -156,13 +169,21 @@ resource "google_organization_iam_member" "organization_advisor_roles" {
   member = "serviceAccount:${google_service_account.app_sa[each.value.env].email}"
 }
 
-# 7c. Grant application SA least-privilege discovery and advisor roles on standalone (orgless) billing-linked projects
+# 7c. Grant application SA least-privilege discovery, advisor, monitoring, and logging roles on standalone (orgless) billing-linked projects
 resource "google_project_iam_member" "orgless_project_access" {
   for_each = {
     for triple in setproduct(
       keys(local.deploy_project_ids),
       toset(var.orgless_monitored_project_ids),
-      ["roles/cloudasset.viewer", "roles/browser", "roles/recommender.viewer", "roles/cloudaicompanion.user"]
+      [
+        "roles/cloudasset.viewer",
+        "roles/browser",
+        "roles/recommender.viewer",
+        "roles/cloudaicompanion.user",
+        "roles/geminicloudassist.user",
+        "roles/monitoring.viewer",
+        "roles/logging.viewer",
+      ]
     ) :
     "${triple[0]}-${triple[1]}-${triple[2]}" => {
       env     = triple[0]
