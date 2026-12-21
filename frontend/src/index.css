@@ -795,7 +795,8 @@ body {
   transition: opacity 0.15s ease;
 }
 
-.cyber-table tbody tr.clickable-row:hover .row-investigate-hint {
+.cyber-table tbody tr.clickable-row:hover .row-investigate-hint,
+.cyber-table tbody tr.clickable-row:focus-visible .row-investigate-hint {
   opacity: 0.9;
 }
 

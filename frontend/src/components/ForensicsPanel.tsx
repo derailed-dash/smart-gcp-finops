@@ -1,5 +1,10 @@
 import { useState, useRef, useEffect } from 'react'
 import { ArrowLeft, Copy, Check, ShieldAlert, Sparkles, Activity, Terminal } from 'lucide-react'
+import {
+  copyTextToClipboard,
+  currencyCodeToSymbol,
+  formatSignedCurrency,
+} from '../utils/formatters'
 
 export interface HourlyPoint {
   hour: string
@@ -102,6 +107,9 @@ export default function ForensicsPanel({
     }
   }, [])
 
+  const effectiveSymbol = data.currency
+    ? currencyCodeToSymbol(data.currency, currencySymbol)
+    : currencySymbol
   const hourly = Array.isArray(data.hourlyTimeline) ? data.hourlyTimeline : []
   const movers = Array.isArray(data.skuMovers) ? data.skuMovers : []
   const evidence = Array.isArray(data.telemetryEvidence) ? data.telemetryEvidence : []
@@ -135,10 +143,10 @@ export default function ForensicsPanel({
 
   const peakDetails: string[] = []
   if (peakHourCost !== null) {
-    peakDetails.push(`${currencySymbol}${peakHourCost.toFixed(2)}`)
+    peakDetails.push(`${effectiveSymbol}${peakHourCost.toFixed(2)}`)
   }
   if (peakHourDelta !== null) {
-    peakDetails.push(`${peakHourDelta >= 0 ? '+' : ''}${currencySymbol}${peakHourDelta.toFixed(2)} HoH`)
+    peakDetails.push(`${formatSignedCurrency(peakHourDelta, effectiveSymbol)} HoH`)
   }
 
   const labelStep = hourly.length > 20 ? 3 : hourly.length > 14 ? 2 : 1
@@ -146,29 +154,7 @@ export default function ForensicsPanel({
   const handleCopyCommand = async (cmd: string) => {
     if (!cmd) return
     try {
-      let copied = false
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        try {
-          await navigator.clipboard.writeText(cmd)
-          copied = true
-        } catch {
-          // Fallback to hidden textarea below
-        }
-      }
-      if (!copied) {
-        const ta = document.createElement('textarea')
-        ta.value = cmd
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        try {
-          ta.focus()
-          ta.select()
-          copied = document.execCommand('copy')
-        } finally {
-          document.body.removeChild(ta)
-        }
-      }
+      const copied = await copyTextToClipboard(cmd)
       if (!copied) return
       setCopiedCmd(true)
       if (copyTimerRef.current !== null) {
@@ -197,12 +183,7 @@ export default function ForensicsPanel({
             {headlineDelta !== null && (
               <span className={headlineDelta >= 0 ? 'text-glow-red' : 'text-glow-emerald'}>
                 {' '}
-                {headlineDelta >= 0 ? '+' : ''}
-                {currencySymbol}
-                {headlineDelta.toLocaleString(undefined, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}
+                {formatSignedCurrency(headlineDelta, effectiveSymbol)}
                 {headlineDeltaPct !== null
                   ? ` (${headlineDeltaPct >= 0 ? '+' : ''}${headlineDeltaPct.toFixed(0)}%)`
                   : ''}
@@ -262,7 +243,7 @@ export default function ForensicsPanel({
                       fontSize="9"
                       textAnchor="end"
                     >
-                      {currencySymbol}
+                      {effectiveSymbol}
                       {(ratio * maxHourCost).toFixed(2)}
                     </text>
                   </g>
@@ -292,7 +273,7 @@ export default function ForensicsPanel({
                       style={isPeak ? { filter: 'drop-shadow(0 0 8px rgba(239, 68, 68, 0.45))' } : undefined}
                     >
                       <title>
-                        {`${normPtHour || pt.hour} UTC: ${currencySymbol}${costVal.toFixed(2)}${deltaVal !== null ? ` (${deltaVal >= 0 ? '+' : ''}${currencySymbol}${deltaVal.toFixed(2)} HoH)` : ''}`}
+                        {`${normPtHour || pt.hour} UTC: ${effectiveSymbol}${costVal.toFixed(2)}${deltaVal !== null ? ` (${formatSignedCurrency(deltaVal, effectiveSymbol)} HoH)` : ''}`}
                       </title>
                     </rect>
                     {showLabel && (
@@ -343,11 +324,15 @@ export default function ForensicsPanel({
                       </td>
                       <td
                         style={{ fontFamily: 'var(--font-mono)', textAlign: 'right', fontWeight: 600 }}
-                        className={(deltaCost ?? 0) >= 0 ? 'text-glow-red' : 'text-glow-emerald'}
+                        className={
+                          deltaCost === null
+                            ? undefined
+                            : deltaCost >= 0
+                              ? 'text-glow-red'
+                              : 'text-glow-emerald'
+                        }
                       >
-                        {deltaCost !== null
-                          ? `${deltaCost >= 0 ? '+' : ''}${currencySymbol}${deltaCost.toFixed(2)}`
-                          : '—'}
+                        {deltaCost !== null ? formatSignedCurrency(deltaCost, effectiveSymbol) : '—'}
                       </td>
                       <td style={{ fontFamily: 'var(--font-mono)', textAlign: 'right', color: 'var(--color-text-secondary)' }}>
                         {volPct !== null

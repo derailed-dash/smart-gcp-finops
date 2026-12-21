@@ -75,7 +75,7 @@ _DISCOVERY_BUILD_LOCK = DISCOVERY_BUILD_LOCK
 def build_google_api_client(
     service_name: str, version: str, creds: Any, timeout_seconds: int = 15
 ) -> Any:
-    """Builds an isolated googleapiclient discovery resource with an explicit socket timeout."""
+    """Builds an isolated googleapiclient discovery resource with a socket timeout (single-thread use only)."""
     import google_auth_httplib2
     import httplib2
     from googleapiclient.discovery import build

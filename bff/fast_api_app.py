@@ -702,6 +702,34 @@ def collect_feedback(request: Request, feedback: Feedback) -> dict[str, str]:
 # Serve the static pre-compiled React frontend SPA assets in production
 FRONTEND_DIST = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "dist"))
 
+
+def _serve_spa_path(fallback_path: str, dist_dir: str = FRONTEND_DIST) -> FileResponse:
+    """Serves static SPA assets or ``index.html`` with ``no-cache`` headers and path containment."""
+    if (
+        fallback_path.startswith("api")
+        or fallback_path.startswith("events")
+        or fallback_path.startswith("feedback")
+        or fallback_path.startswith("docs")
+        or fallback_path.startswith("openapi.json")
+    ):
+        raise HTTPException(status_code=404, detail="Endpoint not found")
+
+    index_file = os.path.join(dist_dir, "index.html")
+    no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+    real_dist = os.path.realpath(dist_dir)
+    real_index = os.path.realpath(index_file)
+    file_path = os.path.join(dist_dir, fallback_path)
+    real_file = os.path.realpath(file_path)
+
+    if real_file == real_index and os.path.isfile(real_index):
+        return FileResponse(index_file, headers=no_cache_headers)
+    if real_file.startswith(real_dist + os.sep) and os.path.isfile(real_file):
+        return FileResponse(real_file)
+    if os.path.exists(index_file):
+        return FileResponse(index_file, headers=no_cache_headers)
+    raise HTTPException(status_code=404, detail="Index file not found")
+
+
 if os.path.exists(FRONTEND_DIST):
     # Mount the /assets static assets subfolder
     app.mount(
@@ -713,28 +741,4 @@ if os.path.exists(FRONTEND_DIST):
     # Catch-all route to serve the SPA index.html for any frontend navigation paths
     @app.get("/{fallback_path:path}")
     async def spa_fallback(fallback_path: str):
-        # Allow API, events, and feedback endpoints to be processed normally by other routers
-        if (
-            fallback_path.startswith("api")
-            or fallback_path.startswith("events")
-            or fallback_path.startswith("feedback")
-            or fallback_path.startswith("docs")
-            or fallback_path.startswith("openapi.json")
-        ):
-            raise HTTPException(status_code=404, detail="Endpoint not found")
-
-        # Serve the file directly if it exists in the frontend dist directory (e.g. favicon.svg)
-        index_file = os.path.join(FRONTEND_DIST, "index.html")
-        no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
-        real_dist = os.path.realpath(FRONTEND_DIST)
-        real_index = os.path.realpath(index_file)
-        file_path = os.path.join(FRONTEND_DIST, fallback_path)
-        real_file = os.path.realpath(file_path)
-
-        if real_file == real_index and os.path.isfile(real_index):
-            return FileResponse(index_file, headers=no_cache_headers)
-        if real_file.startswith(real_dist + os.sep) and os.path.isfile(real_file):
-            return FileResponse(real_file)
-        if os.path.exists(index_file):
-            return FileResponse(index_file, headers=no_cache_headers)
-        raise HTTPException(status_code=404, detail="Index file not found")
+        return _serve_spa_path(fallback_path)

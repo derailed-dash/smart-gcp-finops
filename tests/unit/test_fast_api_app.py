@@ -598,12 +598,22 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
         AppState.remote_sessions.clear()
 
 
-def test_spa_index_html_disables_browser_caching():
-    """Verify SPA fallback serves both deep routes and /index.html with no-cache headers."""
-    for path in ("/some-spa-route", "/index.html"):
-        response = client.get(path)
-        assert response.status_code == 200, f"Expected 200 for {path}, got {response.status_code}"
-        cache_control = response.headers.get("cache-control", "")
+def test_spa_index_html_disables_browser_caching(tmp_path):
+    """Verify SPA fallback serves /, /index.html, and deep routes with no-cache headers."""
+    from bff.fast_api_app import _serve_spa_path
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html><body>FinSavant</body></html>", encoding="utf-8")
+    (dist_dir / "favicon.svg").write_text("<svg></svg>", encoding="utf-8")
+
+    for path in ("", "index.html", "some-spa-route"):
+        resp = _serve_spa_path(path, dist_dir=str(dist_dir))
+        cache_control = resp.headers.get("cache-control", "")
         assert "no-cache" in cache_control
         assert "no-store" in cache_control
         assert "must-revalidate" in cache_control
+
+    icon_resp = _serve_spa_path("favicon.svg", dist_dir=str(dist_dir))
+    assert icon_resp.path == str(dist_dir / "favicon.svg")
+    assert "no-store" not in icon_resp.headers.get("cache-control", "")

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { mapToolNameToFriendlyName } from './utils/toolMappings'
 import { formatChatAsMarkdown } from './utils/chatExport'
+import { copyTextToClipboard, formatSignedCurrency } from './utils/formatters'
 import ForensicsPanel from './components/ForensicsPanel'
 import { 
   Send, 
@@ -170,29 +171,7 @@ export default function App() {
     const markdown = formatChatAsMarkdown(messages, isStreaming ? streamingText : '')
     if (!markdown) return
     try {
-      let copied = false
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        try {
-          await navigator.clipboard.writeText(markdown)
-          copied = true
-        } catch {
-          // Fall through to legacy textarea copy when Clipboard API rejects (e.g. unfocused doc)
-        }
-      }
-      if (!copied) {
-        const textarea = document.createElement('textarea')
-        textarea.value = markdown
-        textarea.style.position = 'fixed'
-        textarea.style.opacity = '0'
-        document.body.appendChild(textarea)
-        try {
-          textarea.focus()
-          textarea.select()
-          copied = document.execCommand('copy')
-        } finally {
-          document.body.removeChild(textarea)
-        }
-      }
+      const copied = await copyTextToClipboard(markdown)
       if (!copied) return
       setCopiedChat(true)
       if (copyTimeoutRef.current !== null) {
@@ -250,10 +229,16 @@ export default function App() {
           setActivePayload((prev: any) =>
             prev?.type === 'forensics' ? prev : { type: 'dashboard', data }
           )
+        } else if (hasLoadedDashboardRef.current) {
+          console.error('Failed to fetch dashboard data for basis:', costBasis, response.status)
+          setCostBasis(dashboardData?.costBasis === 'net' ? 'net' : 'gross')
         }
       } catch (err: any) {
         if (err?.name !== 'AbortError') {
           console.error('Failed to fetch actual dashboard data:', err)
+          if (hasLoadedDashboardRef.current) {
+            setCostBasis(dashboardData?.costBasis === 'net' ? 'net' : 'gross')
+          }
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -1538,10 +1523,12 @@ export default function App() {
                     tabIndex={0}
                     aria-label="Run a 3-month cost forecast"
                     onClick={() => {
-                      handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
+                      if (!isStreaming) {
+                        handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
+                      }
                     }}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                         e.preventDefault();
                         handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
                       }
@@ -1560,10 +1547,12 @@ export default function App() {
                     aria-label="Analyse active cost anomalies"
                     style={{ borderColor: 'rgba(239, 68, 68, 0.2)' }}
                     onClick={() => {
-                      handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                      if (!isStreaming) {
+                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                      }
                     }}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                         e.preventDefault();
                         handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
                       }
@@ -1584,10 +1573,12 @@ export default function App() {
                     tabIndex={0}
                     aria-label="Break down AI and Serverless spend"
                     onClick={() => {
-                      handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                      if (!isStreaming) {
+                        handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                      }
                     }}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                         e.preventDefault();
                         handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
                       }
@@ -1601,7 +1592,7 @@ export default function App() {
                     </div>
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
                       {dashboardRenderData.biggestMover
-                        ? `${dashboardRenderData.biggestMover.window}: ${dashboardRenderData.biggestMover.service} (${Number(dashboardRenderData.biggestMover.delta) >= 0 ? '+' : ''}${currencySymbol}${Number(dashboardRenderData.biggestMover.delta).toFixed(2)})`
+                        ? `${dashboardRenderData.biggestMover.window}: ${dashboardRenderData.biggestMover.service} (${formatSignedCurrency(Number(dashboardRenderData.biggestMover.delta), currencySymbol)})`
                         : 'AI, Gemini & Serverless share'}
                     </div>
                   </div>
@@ -1741,7 +1732,7 @@ export default function App() {
 
                       {/* Invisible clickable hit-targets per day for 1-click spend forensics */}
                       {hasSpikes && recentSpikes.map((d: any, i: number) => {
-                        const x = (i / (recentSpikes.length - 1)) * 645 + 45
+                        const x = (i / Math.max(recentSpikes.length - 1, 1)) * 645 + 45
                         const slotWidth = 645 / Math.max(recentSpikes.length - 1, 1)
                         const dayTotal = topServices.reduce((sum, k) => sum + (Number(d[k]) || 0), 0)
                         const isIsoDate = typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
@@ -1956,18 +1947,20 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {getSortedData(explorerData).map((row, idx) => (
+                      {getSortedData(explorerData).map((row, idx) => {
+                        const projectScopeText = row.project ? `in project ${row.project}` : 'across scoped projects'
+                        return (
                         <tr
                           key={idx}
                           className="clickable-row"
                           role="button"
                           tabIndex={0}
-                          aria-label={`Investigate ${row.service} spend in project ${row.project}`}
+                          aria-label={`Investigate ${row.service} spend ${projectScopeText}`}
                           title="Click to investigate this project & service"
                           onClick={() => {
                             if (!isStreaming) {
                               handleSendMessage(
-                                `Investigate ${row.service} spend in project ${row.project} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
+                                `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
                               )
                             }
                           }}
@@ -1975,7 +1968,7 @@ export default function App() {
                             if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                               e.preventDefault()
                               handleSendMessage(
-                                `Investigate ${row.service} spend in project ${row.project} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
+                                `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
                               )
                             }
                           }}
@@ -1992,7 +1985,8 @@ export default function App() {
                             {Number(row.change ?? 0) > 0 ? '+' : ''}{Number(row.change ?? 0)}%
                           </td>
                         </tr>
-                      ))}
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>

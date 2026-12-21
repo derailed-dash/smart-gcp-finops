@@ -94,11 +94,42 @@ def _is_ai_or_serverless_service(service_name: str) -> bool:
             "vertex",
             "gemini",
             "generative",
+            "ai platform",
+            "agent platform",
             "cloud run",
             "cloud functions",
             "run functions",
+            "app engine",
+            "pub/sub",
         )
     )
+
+
+def _pick_biggest_mover(
+    pairs: list[tuple[str, float, float]],
+    window: str,
+    date_label: str,
+) -> dict[str, Any] | None:
+    """Selects the service with the largest absolute currency delta (tie-breaking on positive)."""
+    best_tuple: tuple[float, int, str, float, float] | None = None
+    for srv, curr_val, prev_val in pairs:
+        delta = curr_val - prev_val
+        if abs(delta) < 0.01:
+            continue
+        rank = (abs(delta), 1 if delta > 0 else 0, srv, delta, prev_val)
+        if best_tuple is None or rank > best_tuple:
+            best_tuple = rank
+    if best_tuple is None:
+        return None
+    _, _, srv, delta, prev_val = best_tuple
+    return {
+        "service": srv,
+        "delta": round(delta, 2),
+        "deltaPct": round((delta / prev_val) * 100.0, 1) if prev_val > 0 else None,
+        "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
+        "window": window,
+        "date": date_label,
+    }
 
 
 def get_actual_dashboard_metrics(
@@ -430,48 +461,27 @@ def get_actual_dashboard_metrics(
     if len(sorted_dates) >= 2:
         latest_date = sorted_dates[-1]
         prev_date = sorted_dates[-2]
-        latest_day = daily_map.get(latest_date, {})
-        prev_day = daily_map.get(prev_date, {})
-        all_day_services = set(latest_day.keys()) | set(prev_day.keys())
-        best_tuple: tuple[float, int, str, float, float] | None = None
-        for srv in all_day_services:
-            curr_val = float(latest_day.get(srv, 0.0))
-            prev_val = float(prev_day.get(srv, 0.0))
-            delta = curr_val - prev_val
-            if abs(delta) < 0.01:
-                continue
-            rank = (abs(delta), 1 if delta > 0 else 0, srv, delta, prev_val)
-            if best_tuple is None or rank > best_tuple:
-                best_tuple = rank
-        if best_tuple is not None:
-            _, _, srv, delta, prev_val = best_tuple
-            biggest_mover = {
-                "service": srv,
-                "delta": round(delta, 2),
-                "deltaPct": round((delta / prev_val) * 100.0, 1) if prev_val > 0 else None,
-                "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-                "window": "DoD",
-                "date": latest_date,
-            }
-    elif service_mom_totals:
-        best_mom: tuple[float, int, str, float, float] | None = None
-        for srv, (curr_sum, prev_sum) in service_mom_totals.items():
-            delta = curr_sum - prev_sum
-            if abs(delta) < 0.01:
-                continue
-            rank = (abs(delta), 1 if delta > 0 else 0, srv, delta, prev_sum)
-            if best_mom is None or rank > best_mom:
-                best_mom = rank
-        if best_mom is not None:
-            _, _, srv, delta, prev_sum = best_mom
-            biggest_mover = {
-                "service": srv,
-                "delta": round(delta, 2),
-                "deltaPct": round((delta / prev_sum) * 100.0, 1) if prev_sum > 0 else None,
-                "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-                "window": "MoM",
-                "date": current_year_month,
-            }
+        is_adjacent_day = False
+        try:
+            latest_dt = datetime.strptime(latest_date, "%Y-%m-%d").date()
+            prev_dt = datetime.strptime(prev_date, "%Y-%m-%d").date()
+            is_adjacent_day = (latest_dt - prev_dt).days == 1
+        except ValueError:
+            is_adjacent_day = False
+        if is_adjacent_day:
+            latest_day = daily_map.get(latest_date, {})
+            prev_day = daily_map.get(prev_date, {})
+            dod_pairs = [
+                (srv, float(latest_day.get(srv, 0.0)), float(prev_day.get(srv, 0.0)))
+                for srv in set(latest_day.keys()) | set(prev_day.keys())
+            ]
+            biggest_mover = _pick_biggest_mover(dod_pairs, window="DoD", date_label=latest_date)
+
+    if biggest_mover is None and service_mom_totals:
+        mom_pairs = [
+            (srv, curr_sum, prev_sum) for srv, (curr_sum, prev_sum) in service_mom_totals.items()
+        ]
+        biggest_mover = _pick_biggest_mover(mom_pairs, window="MoM", date_label=current_year_month)
 
     # Construct complete payload
     payload = {

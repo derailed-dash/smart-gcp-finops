@@ -126,7 +126,7 @@
     - [x] Add `audit_cost_guardrails` tool auditing top active AI/API/serverless projects for missing Cloud Billing Budgets / Spend Caps (Budgets API), Cloud Run `max-instances` ceilings & request timeouts, BigQuery daily query quotas / `maximum_bytes_billed`, and unrestricted Gemini/Google API keys
     - [x] Implement lightweight scheduled hourly intra-day fast-burn anomaly check (Cloud Run Job + Cloud Scheduler) probing Cloud Monitoring burn rates + BQ `INFORMATION_SCHEMA` and pushing a pre-investigated forensic digest with a deep link into FinSavant to Slack/email
     - [x] Batch 5 quality gate: add guardrail-audit ADK eval case, sync docs & `docs/RUBRIC.md`, run `tiered-rubric-loop`, `local-code-review`, and `make eval`
-  - [ ] Batch 6: Forensic Investigation UI, A2UI & Eval/Docs Alignment
+  - [x] Batch 6: Forensic Investigation UI, A2UI & Eval/Docs Alignment
     - [x] Replace the top-level Zombie Waste dashboard KPI card with AI & Serverless Spend Share / Biggest Mover (DoD / MoM) and add an interactive Gross vs Net (after credits) toggle across dashboard KPIs and Cost Explorer tables
     - [x] Add a structured `forensics` A2UI component (hourly spike chart, SKU/unit delta table, caller/revision/query evidence, and 1-click guardrail/`gcloud` action) and wire 1-click drill-down from daily chart peaks and Cost Explorer rows
     - [x] Add expandable chatbot panel toggle (inspired by `localdev/gemini-ecosystem`) and copy-chat-contents button (Markdown clipboard export)
