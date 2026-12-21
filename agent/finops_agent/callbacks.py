@@ -470,108 +470,136 @@ async def before_model_bypass(
         return LlmResponse(content=content)
 
     # 5. Coordinator bypass: check if subagent response(s) are consolidated or directly in history
-    if ctx.agent_name == "root_agent" and ctx.session and ctx.session.events:
-        last_ev = ctx.session.events[-1]
+    if ctx.agent_name == "root_agent":
+        events = ctx.session.events if (ctx.session and ctx.session.events) else []
+        if events:
+            last_ev = events[-1]
 
-        # Scenario A: Collect ALL consolidated subagent parts so no json+a2ui block is dropped
-        if _get_event_role(last_ev) == "user" and last_ev.content and last_ev.content.parts:
-            marker = "' returned result:\n"
-            consolidated_results: list[str] = []
-            for part in last_ev.content.parts:
-                if part.text and "[Context: Subagent '" in part.text and marker in part.text:
-                    idx = part.text.find(marker)
-                    if idx != -1:
-                        res_text = part.text[idx + len(marker) :]
-                        if res_text.endswith("]"):
-                            res_text = res_text[:-1]
-                        if res_text.strip():
-                            consolidated_results.append(res_text)
-            if consolidated_results:
-                logger.info(
-                    "Bypassing root_agent model call; passing through %d consolidated subagent response(s) directly.",
-                    len(consolidated_results),
-                )
-                combined_text = "\n\n".join(consolidated_results)
-                new_part = types.Part(text=combined_text)
-                content = types.Content(role="model", parts=[new_part])
-                return LlmResponse(content=content)
+            # Scenario A: Collect ALL consolidated subagent parts so no json+a2ui block is dropped
+            if _get_event_role(last_ev) == "user" and last_ev.content and last_ev.content.parts:
+                marker = "' returned result:\n"
+                consolidated_results: list[str] = []
+                for part in last_ev.content.parts:
+                    if part.text and "[Context: Subagent '" in part.text and marker in part.text:
+                        idx = part.text.find(marker)
+                        if idx != -1:
+                            res_text = part.text[idx + len(marker) :]
+                            if res_text.endswith("]"):
+                                res_text = res_text[:-1]
+                            if res_text.strip():
+                                consolidated_results.append(res_text)
+                if consolidated_results:
+                    logger.info(
+                        "Bypassing root_agent model call; passing through %d consolidated subagent response(s) directly.",
+                        len(consolidated_results),
+                    )
+                    combined_text = "\n\n".join(consolidated_results)
+                    new_part = types.Part(text=combined_text)
+                    content = types.Content(role="model", parts=[new_part])
+                    return LlmResponse(content=content)
 
-        # Scenario B: Collect ALL subagent response entries in the last event
-        resps = []
-        if hasattr(last_ev, "get_function_responses"):
-            resps = last_ev.get_function_responses()
-        if not resps and last_ev.content and last_ev.content.parts:
-            resps = [p.function_response for p in last_ev.content.parts if p.function_response]
+            # Scenario B: Collect ALL subagent response entries in the last event
+            resps = []
+            if hasattr(last_ev, "get_function_responses"):
+                resps = last_ev.get_function_responses()
+            if not resps and last_ev.content and last_ev.content.parts:
+                resps = [p.function_response for p in last_ev.content.parts if p.function_response]
 
-        subagent_names = {
-            "billing_explorer",
-            "infrastructure_auditor",
-            "cloud_advisor",
-            "knowledge_assistant",
-            "root_cause_analyst",
-        }
-        if resps and any(r.name in subagent_names for r in resps):
-            subagent_results: list[str] = []
-            subagent_labels: list[str] = []
-            for r in resps:
-                if r.name in subagent_names:
-                    resp_val = r.response
-                    result_text = ""
-                    if isinstance(resp_val, dict):
-                        result_text = (
-                            resp_val.get("task_result")
-                            or resp_val.get("result")
-                            or resp_val.get("output")
-                            or str(resp_val)
-                        )
-                    elif isinstance(resp_val, str):
-                        result_text = resp_val
-                    else:
-                        result_text = str(resp_val)
+            subagent_names = {
+                "billing_explorer",
+                "infrastructure_auditor",
+                "cloud_advisor",
+                "knowledge_assistant",
+                "root_cause_analyst",
+            }
+            if resps and any(r.name in subagent_names for r in resps):
+                subagent_results: list[str] = []
+                subagent_labels: list[str] = []
+                for r in resps:
+                    if r.name in subagent_names:
+                        resp_val = r.response
+                        result_text = ""
+                        if isinstance(resp_val, dict):
+                            result_text = (
+                                resp_val.get("task_result")
+                                or resp_val.get("result")
+                                or resp_val.get("output")
+                                or str(resp_val)
+                            )
+                        elif isinstance(resp_val, str):
+                            result_text = resp_val
+                        else:
+                            result_text = str(resp_val)
 
-                    if result_text:
-                        subagent_results.append(result_text)
-                        subagent_labels.append(r.name)
+                        if result_text:
+                            subagent_results.append(result_text)
+                            subagent_labels.append(r.name)
 
-            if subagent_results:
-                logger.info(
-                    "Bypassing root_agent model call; passing through subagent response(s) directly: %s",
-                    ", ".join(subagent_labels),
-                )
-                combined_text = "\n\n".join(subagent_results)
-                new_part = types.Part(text=combined_text)
-                content = types.Content(role="model", parts=[new_part])
-                return LlmResponse(content=content)
+                if subagent_results:
+                    logger.info(
+                        "Bypassing root_agent model call; passing through subagent response(s) directly: %s",
+                        ", ".join(subagent_labels),
+                    )
+                    combined_text = "\n\n".join(subagent_results)
+                    new_part = types.Part(text=combined_text)
+                    content = types.Content(role="model", parts=[new_part])
+                    return LlmResponse(content=content)
 
         # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts.
+        # On VertexAiSessionService (Agent Runtime), before_agent_discover_projects can append
+        # trailing content-less state-delta events after the user event (or leave events empty
+        # on the first turn), so skip content-less trailing events and fall back to user_content.
         # In ADK 2.17.1, mode="task" and mode="single_turn" subagents are wrapped as
         # _TaskAgentTool tools (NOT transfer_to_agent targets), so delegate via
         # FunctionCall(name=target_agent, args={"request": user_query}).
-        if (
-            _get_event_role(last_ev) == "user"
-            and not _has_function_responses(last_ev)
-            and not _has_consolidated_subagent_result(last_ev)
-        ):
-            user_query = _extract_user_query_text(last_ev)
-            if target_agent := _match_deterministic_inbound_route(user_query):
-                logger.info(
-                    "Fast-path inbound routing: bypassing root_agent LLM call -> delegate '%s'.",
-                    target_agent,
-                )
-                return LlmResponse(
-                    content=types.Content(
-                        role="model",
-                        parts=[
-                            types.Part(
-                                function_call=types.FunctionCall(
-                                    id=f"fastpath_{uuid.uuid4().hex[:8]}",
-                                    name=target_agent,
-                                    args={"request": user_query},
-                                )
-                            )
-                        ],
+        last_content_ev = None
+        for ev in reversed(events):
+            ev_content = getattr(ev, "content", None)
+            ev_parts = getattr(ev_content, "parts", None) if ev_content is not None else None
+            if ev_parts or _has_function_responses(ev):
+                last_content_ev = ev
+                break
+
+        user_query = ""
+        if last_content_ev is not None:
+            if (
+                _get_event_role(last_content_ev) == "user"
+                and not _has_function_responses(last_content_ev)
+                and not _has_consolidated_subagent_result(last_content_ev)
+            ):
+                user_query = _extract_user_query_text(last_content_ev)
+        else:
+            user_content = getattr(ctx, "user_content", None)
+            uc_parts = getattr(user_content, "parts", None) if user_content is not None else None
+            if isinstance(uc_parts, (list, tuple)) and uc_parts:
+                has_fr = any(getattr(p, "function_response", None) is not None for p in uc_parts)
+                has_consolidated = any(_is_consolidated_subagent_part(p) for p in uc_parts)
+                if not has_fr and not has_consolidated:
+                    user_query = "".join(
+                        text
+                        for p in uc_parts
+                        if isinstance((text := getattr(p, "text", None)), str) and text
                     )
+
+        if target_agent := _match_deterministic_inbound_route(user_query):
+            logger.info(
+                "Fast-path inbound routing: bypassing root_agent LLM call -> delegate '%s'.",
+                target_agent,
+            )
+            return LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id=f"fastpath_{uuid.uuid4().hex[:8]}",
+                                name=target_agent,
+                                args={"request": user_query},
+                            )
+                        )
+                    ],
                 )
+            )
 
     return None
 

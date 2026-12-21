@@ -731,3 +731,96 @@ async def test_inbound_fastpath_executes_task_and_single_turn_subagents_via_adk_
                     if p.text:
                         texts.append(p.text)
         assert any(expected in t for t in texts), f"Expected {expected!r} in {texts!r}"
+
+
+@pytest.mark.asyncio
+async def test_before_model_bypass_fastpath_skips_trailing_state_events_and_uses_user_content():
+    """Verify Scenario C works with Agent Runtime trailing state-delta events and empty events."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    spike_prompt = "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas."
+
+    def _make_state_ev():
+        ev = MagicMock()
+        ev.author = "root_agent"
+        ev.role = "model"
+        ev.content = None
+        ev.get_function_calls.return_value = []
+        ev.get_function_responses.return_value = []
+        return ev
+
+    # 1. Trailing content-less state-delta event after user event -> still fast-paths
+    user_ev = MagicMock()
+    user_ev.author = "user"
+    user_ev.role = "user"
+    user_ev.content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
+    user_ev.get_function_calls.return_value = []
+    user_ev.get_function_responses.return_value = []
+
+    ctx_state = MagicMock(spec=CallbackContext)
+    ctx_state.agent_name = "root_agent"
+    ctx_state.user_id = "test-user@example.com"
+    ctx_state.state = {"allowed_projects": ["proj-1"]}
+    ctx_state.user_content = None
+    ctx_state.session = MagicMock(id="sess-state", events=[user_ev, _make_state_ev()])
+
+    resp_state = await before_model_bypass(ctx_state)
+    assert isinstance(resp_state, LlmResponse)
+    assert resp_state.content.parts[0].function_call.name == "root_cause_analyst"
+    assert resp_state.content.parts[0].function_call.args == {"request": spike_prompt}
+
+    # 2. Empty events list with ctx.user_content populated -> still fast-paths
+    ctx_empty = MagicMock(spec=CallbackContext)
+    ctx_empty.agent_name = "root_agent"
+    ctx_empty.user_id = "test-user@example.com"
+    ctx_empty.state = {"allowed_projects": ["proj-1"]}
+    ctx_empty.user_content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
+    ctx_empty.session = MagicMock(id="sess-empty", events=[])
+
+    resp_empty = await before_model_bypass(ctx_empty)
+    assert isinstance(resp_empty, LlmResponse)
+    assert resp_empty.content.parts[0].function_call.name == "root_cause_analyst"
+
+    # 3. Trailing state-delta event after a model event -> must NOT fast-path
+    model_ev = MagicMock()
+    model_ev.author = "root_agent"
+    model_ev.role = "model"
+    model_ev.content = types.Content(role="model", parts=[types.Part(text="Already answered.")])
+    model_ev.get_function_calls.return_value = []
+    model_ev.get_function_responses.return_value = []
+
+    ctx_after_model = MagicMock(spec=CallbackContext)
+    ctx_after_model.agent_name = "root_agent"
+    ctx_after_model.user_id = "test-user@example.com"
+    ctx_after_model.state = {"allowed_projects": ["proj-1"]}
+    ctx_after_model.user_content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
+    ctx_after_model.session = MagicMock(id="sess-after-model", events=[user_ev, model_ev, _make_state_ev()])
+    assert await before_model_bypass(ctx_after_model) is None
+
+    # 4. Trailing state-delta event after empty consolidated subagent event -> must NOT re-dispatch
+    empty_cons_ev = MagicMock()
+    empty_cons_ev.author = "user"
+    empty_cons_ev.role = "user"
+    empty_cons_ev.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=f"{spike_prompt} [Context: Subagent 'root_cause_analyst' returned result:\n   ]"
+            )
+        ],
+    )
+    empty_cons_ev.get_function_calls.return_value = []
+    empty_cons_ev.get_function_responses.return_value = []
+
+    ctx_after_cons = MagicMock(spec=CallbackContext)
+    ctx_after_cons.agent_name = "root_agent"
+    ctx_after_cons.user_id = "test-user@example.com"
+    ctx_after_cons.state = {"allowed_projects": ["proj-1"]}
+    ctx_after_cons.user_content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
+    ctx_after_cons.session = MagicMock(id="sess-after-cons", events=[empty_cons_ev, _make_state_ev()])
+    assert await before_model_bypass(ctx_after_cons) is None
