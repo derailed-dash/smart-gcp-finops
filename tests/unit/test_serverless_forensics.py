@@ -579,3 +579,21 @@ def test_root_cause_analyst_registers_batch4_tools():
     tool_names = {getattr(t, "__name__", str(t)) for t in root_cause_analyst.tools}
     assert "get_cloud_run_forensics" in tool_names
     assert "get_top_bigquery_cost_jobs" in tool_names
+
+
+def test_build_google_api_client_sets_httplib2_socket_timeout():
+    """Verify build_google_api_client wraps httplib2.Http with an explicit socket timeout."""
+    import google_auth_httplib2
+    from finops_agent.app_utils.serverless_forensics import build_google_api_client
+
+    with patch("googleapiclient.discovery.build") as mock_build:
+        build_google_api_client("recommender", "v1", MagicMock())
+        build_google_api_client("recommender", "v1", MagicMock(), timeout_seconds=7)
+
+    assert mock_build.call_count == 2
+    first_http = mock_build.call_args_list[0].kwargs["http"]
+    second_http = mock_build.call_args_list[1].kwargs["http"]
+    assert isinstance(first_http, google_auth_httplib2.AuthorizedHttp)
+    assert first_http.http.timeout == 15
+    assert isinstance(second_http, google_auth_httplib2.AuthorizedHttp)
+    assert second_http.http.timeout == 7

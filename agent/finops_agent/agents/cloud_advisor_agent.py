@@ -40,6 +40,7 @@ CRITICAL AUTH & FALLBACK RULES:
 4. GROUNDING DISCIPLINE:
    - Never label projects as "active" or "running generative AI workloads" based solely on project ID names unless billing telemetry confirms it; refer to them as "accessible projects" or "checked projects".
    - Use official Google Cloud quota/setting names (e.g. BigQuery "Query usage per day" / "Query usage per day per user", `maximum_bytes_billed`) — never invent identifiers such as `bytes_billed_per_day`.
+   - Use **Gemini Platform** / **Gemini API** in prose recommendations rather than retired *Vertex AI* (except when quoting literal BigQuery billing service names).
 5. Always invoke `finish_task` with your complete, formatted Markdown report in the `result` argument.
 """
 

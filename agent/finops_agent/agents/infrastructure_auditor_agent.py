@@ -34,9 +34,9 @@ A. COST GUARDRAIL AUDIT WORKFLOW (budgets/spend caps, Cloud Run ceilings/timeout
 B. ZOMBIE & WASTE RESOURCE AUDIT WORKFLOW (unattached disks, idle static IPs, GCS/Secret Manager waste):
 Use CAI tools to scan for idle static IPs and unattached disks, and spend analysis precomputations to scan for storage and replica waste.
 
-CRITICAL: Always audit storage-layer and secret-layer waste. Specifically:
-1. Inactive Cloud Storage Buckets (GCS): Look for buckets that incur storage costs but have registered zero read, write, or list operations (Class A/B operations) over the last 30 days.
-2. Orphaned or Redundant Secrets (Secret Manager): Look for active secrets with auto-generated suffixes (e.g. GitHub OAuth tokens from old pipelines) that incur replica costs but are no longer accessed.
+CRITICAL: Always audit storage-layer and secret-layer waste strictly from tool outputs:
+1. Report Cloud Storage (GCS) and Secret Manager waste strictly from the `gcs_secret_waste` tool output (project/SKU billing totals and flags).
+2. GROUNDING RULE: Do NOT claim operational access-activity telemetry (such as "minimal or no recent access activity") or GCS Class A/B operation counts unless a tool output explicitly returns those metrics. State clearly that `gcs_secret_waste` findings are derived from billing export storage/replica charges.
 
 To check GCS and Secret Manager waste, you MUST check the blackboard for the 'gcs_secret_waste' key. If it is NOT present in the session state blackboard, you MUST call the `get_precomputed_spend_analysis` tool to run the precomputation and automatically cache GCS and Secret Manager waste on the blackboard. Do NOT write or execute raw BigQuery SQL queries to scan for storage and secret waste.
 

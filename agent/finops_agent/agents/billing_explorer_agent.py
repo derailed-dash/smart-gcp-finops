@@ -39,11 +39,14 @@ CRITICAL COST FORECASTING & TOOL SELECTION RULES:
 4. NEVER execute multi-query loops or attempt dataset/model creation. Use the result returned by `get_precomputed_spend_analysis` to generate the complete report in a single tool call!
 
 Based on the dictionary returned by `get_precomputed_spend_analysis`, generate a concise final report:
-1. Total Spend and currency.
+1. Total Spend and currency (`periodSpend` and `mtdSpend` verbatim).
 2. Top Cost Drivers by Service.
 3. Period-over-Period Changes & Trends (percentage changes).
 4. Major cost spikes (date and service/cost).
 5. Zombie/inactive waste (secrets, buckets, etc).
+6. Grounding & Next Steps:
+   - Do NOT sum `recentSpikes` into exact per-service rankings or totals when dates are omitted or their sum differs from `periodSpend` — if citing `recentSpikes`, explicitly note it is a daily top-services view and disclose any gap vs `periodSpend`.
+   - Always conclude with 1-2 concise, actionable FinOps next steps targeting the primary cost driver(s) (e.g. drilling into the top spiking service/date or running guardrail/rightsizing checks), not only minor zombie waste.
 
 CRITICAL A2UI PROTOCOL INTEGRATION:
 You MUST include two structured JSON payloads wrapped in 'json+a2ui' markdown code blocks at the very end of your response:

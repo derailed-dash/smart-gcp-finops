@@ -57,10 +57,11 @@
 ## 4. User Experience & Interface (A2UI)
 
 The UI utilises the **Agent-to-UI (A2UI)** protocol to render structured widgets returned from the agent:
-*   **`explorer` Component**: Interactive cost tables breaking down project and service drivers.
-*   **`dashboard` Component**: Renders calendar Month-to-Date KPIs, forecasts, and daily cost timeline charts (consistent with `/api/dashboard`).
+*   **`explorer` Component**: Interactive cost tables breaking down project and service drivers, with clickable rows for 1-click drill-down forensics.
+*   **`dashboard` Component**: Renders calendar Month-to-Date KPIs (including **AI & Serverless Share / Biggest Mover** in place of the top-level zombie waste card), an interactive **Gross vs Net (after credits)** toggle, forecasts, and daily cost timeline charts with clickable day bars (consistent with `/api/dashboard`).
+*   **`forensics` Component**: Structured spike forensics canvas featuring an hourly UTC spike bar chart, top SKU & unit delta table, telemetry/caller evidence cards, a copyable `gcloud` guardrail command, and 1-click **Audit Guardrails** / **Recommendations** follow-up actions.
 *   **`recommendations` Component**: Shows individual optimisation suggestions with cost impact and a target "Apply" workflow.
-*   **Header & Table Ergonomics**: Shows a `SCOPED: N PROJECTS` transparency badge alongside the dataset label, prevents overlapping x-axis peak labels, and keeps chat Markdown tables horizontally scrollable without clipping numeric columns.
+*   **Header, Delivery & Table Ergonomics**: Shows a `SCOPED: N PROJECTS` transparency badge alongside the dataset label, a custom FinSavant SVG favicon (`/favicon.svg`), `Cache-Control: no-cache, no-store, must-revalidate` on SPA `index.html` to prevent stale bundle `404`s after deploys, prevents overlapping x-axis peak labels, and keeps chat Markdown tables horizontally scrollable without clipping numeric columns.
 
 ---
 
@@ -69,5 +70,4 @@ The UI utilises the **Agent-to-UI (A2UI)** protocol to render structured widgets
 *   **Hosting**: Decoupled architecture with the UI/BFF hosted on Google Cloud Run (secured by Identity-Aware Proxy, failing closed on missing IAP headers in remote mode) and the cognitive loop hosted in **Agent Runtime**.
 *   **Telemetry**: Instrument OpenTelemetry tracing on all LLM calls, tool execution callbacks, and agent-to-agent delegation handoffs.
 *   **Planned V2 Enhancements**:
-    *   Interactive **Gross vs Net (after credits)** UI toggle across dashboard KPIs and Explorer tables (backend `costBasis=gross|net` support is implemented in Batch 1; UI toggle scheduled in Phase 3 Batch 6).
-    *   Proactive **scheduled anomaly and budget-drift digests** pushed to Slack/email.
+    *   Proactive **scheduled anomaly and budget-drift digests** pushed to Slack/email (beyond the opt-in hourly fast-burn job).

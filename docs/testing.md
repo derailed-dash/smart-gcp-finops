@@ -381,7 +381,7 @@ def test_agent_with_mocked_bigquery(mocker):
 
 ### 3-Tier Rubric (`tiered-rubric-loop`)
 
-FinSavant defines permanent binary verification assertions (`B1`–`B17`) in [docs/RUBRIC.md](RUBRIC.md):
+FinSavant defines permanent binary verification assertions (`B1`–`B18`) in [docs/RUBRIC.md](RUBRIC.md):
 
 1. **Tier 1 (Deterministic):** Run `make lint` (`codespell`, `ruff`, `ty`) and `uv run pytest tests/unit`.
 2. **Tier 1.5 (Calibrated Probabilistic):** Run `eval_rubric.py` (`gemini-decision-2`, isolated `uv` environment) against [docs/RUBRIC.md](RUBRIC.md):
@@ -398,7 +398,7 @@ FinSavant defines permanent binary verification assertions (`B1`–`B17`) in [do
 
 ### ADK FinOps Scenario Evaluations
 
-The default evaluation suite lives at [tests/eval/evalsets/finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) (10 scenarios covering all 5 specialist subagents, including `historical_spike_forensics`, `gemini_ai_spend_forensics`, `serverless_and_bq_forensics`, `guardrails_audit`, and `selective_routing_no_fanout`) and is configured in [tests/eval/eval_config.json](../tests/eval/eval_config.json) using `rubric_based_tool_use_quality_v1` and `rubric_based_final_response_quality_v1` (judge model: `gemini-helium`).
+The default evaluation suite lives at [tests/eval/evalsets/finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) (11 scenarios covering all 5 specialist subagents, including `historical_spike_forensics` with `forensics` A2UI verification, `gemini_ai_spend_forensics`, `serverless_and_bq_forensics`, `guardrails_audit`, `cloud_advisor_rightsizing` with `get_cloud_recommendations` first, `net_spend_after_credits`, and `selective_routing_no_fanout`) and is configured in [tests/eval/eval_config.json](../tests/eval/eval_config.json) using `rubric_based_tool_use_quality_v1` and `rubric_based_final_response_quality_v1` (judge model: `gemini-helium`).
 
 Unit tests for Batch 2–5 forensics and guardrails live in [tests/unit/test_forensics_tools.py](../tests/unit/test_forensics_tools.py), [tests/unit/test_ai_forensics.py](../tests/unit/test_ai_forensics.py), [tests/unit/test_serverless_forensics.py](../tests/unit/test_serverless_forensics.py), and [tests/unit/test_guardrails_and_fast_burn.py](../tests/unit/test_guardrails_and_fast_burn.py).
 

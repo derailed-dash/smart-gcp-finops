@@ -304,3 +304,187 @@ def test_get_actual_dashboard_metrics_skips_zombie_scan_excludes_tax_and_support
     assert net_metrics["mtdGrossSpend"] == 1000.0
     assert net_metrics["mtdNetSpend"] == 850.0
     assert net_metrics["creditsTotal"] == -150.0
+
+
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_mover(
+    mock_get_bq_client,
+):
+    """Verify Batch 6 AI & Serverless spend share and DoD biggestMover KPIs."""
+    mock_client = MagicMock()
+    mock_get_bq_client.return_value = mock_client
+    now_utc = datetime.now(UTC)
+    ym = now_utc.strftime("%Y-%m")
+
+    month_row = MagicMock()
+    month_row.billing_month = ym
+    month_row.monthly_cost = 100.0
+    month_row.monthly_net_cost = 90.0
+    month_row.currency = "GBP"
+
+    d1_ai = MagicMock(
+        usage_date=(now_utc - timedelta(days=2)).date(),
+        service_description="Vertex AI",
+        daily_cost=3.5,
+    )
+    d1_run = MagicMock(
+        usage_date=(now_utc - timedelta(days=2)).date(),
+        service_description="Cloud Run",
+        daily_cost=1.5,
+    )
+    d2_ai = MagicMock(
+        usage_date=(now_utc - timedelta(days=1)).date(),
+        service_description="Vertex AI",
+        daily_cost=17.0,
+    )
+    d2_run = MagicMock(
+        usage_date=(now_utc - timedelta(days=1)).date(),
+        service_description="Cloud Run",
+        daily_cost=2.0,
+    )
+    # Partial UTC today row should be excluded from DoD Biggest Mover calculation
+    d_today_partial = MagicMock(
+        usage_date=now_utc.date(),
+        service_description="Vertex AI",
+        daily_cost=0.5,
+    )
+
+    exp_ai = MagicMock(
+        project_id="proj-a",
+        service_description="Vertex AI",
+        billing_month=ym,
+        monthly_cost=60.0,
+    )
+    exp_run = MagicMock(
+        project_id="proj-a",
+        service_description="Cloud Run",
+        billing_month=ym,
+        monthly_cost=15.0,
+    )
+    exp_bq = MagicMock(
+        project_id="proj-a",
+        service_description="BigQuery",
+        billing_month=ym,
+        monthly_cost=25.0,
+    )
+
+    def query_side_effect(sql):
+        mock_job = MagicMock()
+        if "FORMAT_TIMESTAMP" in sql and "project.id" not in sql:
+            mock_job.result.return_value = [month_row]
+        elif "DATE(usage_start_time)" in sql:
+            mock_job.result.return_value = [d1_ai, d1_run, d2_ai, d2_run, d_today_partial]
+        elif "project.id as project_id" in sql:
+            mock_job.result.return_value = [exp_ai, exp_run, exp_bq]
+        elif "MAX(usage_start_time)" in sql:
+            max_row = MagicMock()
+            max_row.max_day = max(now_utc.day, 1)
+            mock_job.result.return_value = [max_row]
+        else:
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_client.query.side_effect = query_side_effect
+
+    metrics = get_actual_dashboard_metrics(cost_basis="gross")
+    assert metrics["aiServerlessSpend"] == 75.0
+    assert metrics["aiServerlessSharePct"] == 75.0
+    assert metrics["biggestMover"] is not None
+    assert metrics["biggestMover"]["service"] == "Vertex AI"
+    assert metrics["biggestMover"]["delta"] == 13.5
+    assert metrics["biggestMover"]["direction"] == "up"
+    assert metrics["biggestMover"]["window"] == "DoD"
+
+
+@patch("finops_agent.app_utils.dashboard_data._get_bq_client")
+def test_get_actual_dashboard_metrics_mom_fallback_uses_true_currency_delta(mock_get_bq_client):
+    """Verify MoM biggestMover aggregates across projects and reports curr - prev, not total MTD."""
+    mock_client = MagicMock()
+    mock_get_bq_client.return_value = mock_client
+    now_utc = datetime.now(UTC)
+    ym = now_utc.strftime("%Y-%m")
+    prev_ym = (now_utc.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+    month_row = MagicMock(
+        billing_month=ym,
+        monthly_cost=120.0,
+        monthly_net_cost=120.0,
+        currency="GBP",
+    )
+    # Vertex AI across 2 projects: curr = 80, prev = 70 -> true MoM delta = +10
+    # Tiny service: curr = 0.50, prev = 0.10 -> +400% but only +0.40
+    # Cloud Run: curr = 20, prev = 45 -> true MoM delta = -25 (largest |delta|)
+    explorer_rows = [
+        MagicMock(
+            project_id="proj-a",
+            service_description="Vertex AI",
+            billing_month=ym,
+            monthly_cost=50.0,
+        ),
+        MagicMock(
+            project_id="proj-a",
+            service_description="Vertex AI",
+            billing_month=prev_ym,
+            monthly_cost=45.0,
+        ),
+        MagicMock(
+            project_id="proj-b",
+            service_description="Vertex AI",
+            billing_month=ym,
+            monthly_cost=30.0,
+        ),
+        MagicMock(
+            project_id="proj-b",
+            service_description="Vertex AI",
+            billing_month=prev_ym,
+            monthly_cost=25.0,
+        ),
+        MagicMock(
+            project_id="proj-a",
+            service_description="Secret Manager",
+            billing_month=ym,
+            monthly_cost=0.5,
+        ),
+        MagicMock(
+            project_id="proj-a",
+            service_description="Secret Manager",
+            billing_month=prev_ym,
+            monthly_cost=0.1,
+        ),
+        MagicMock(
+            project_id="proj-a",
+            service_description="Cloud Run",
+            billing_month=ym,
+            monthly_cost=20.0,
+        ),
+        MagicMock(
+            project_id="proj-a",
+            service_description="Cloud Run",
+            billing_month=prev_ym,
+            monthly_cost=45.0,
+        ),
+    ]
+
+    def query_side_effect(sql):
+        mock_job = MagicMock()
+        if "FORMAT_TIMESTAMP" in sql and "project.id" not in sql:
+            mock_job.result.return_value = [month_row]
+        elif "project.id as project_id" in sql:
+            mock_job.result.return_value = explorer_rows
+        elif "MAX(usage_start_time)" in sql:
+            mock_job.result.return_value = [MagicMock(max_day=max(now_utc.day, 1))]
+        else:
+            # Fewer than 2 daily rows forces MoM fallback
+            mock_job.result.return_value = []
+        return mock_job
+
+    mock_client.query.side_effect = query_side_effect
+
+    metrics = get_actual_dashboard_metrics(cost_basis="gross")
+    mover = metrics["biggestMover"]
+    assert mover is not None
+    assert mover["window"] == "MoM"
+    assert mover["service"] == "Cloud Run"
+    assert mover["delta"] == -25.0
+    assert mover["deltaPct"] == round((-25.0 / 45.0) * 100.0, 1)
+    assert mover["direction"] == "down"

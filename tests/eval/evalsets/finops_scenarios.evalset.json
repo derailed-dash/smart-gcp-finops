@@ -131,14 +131,14 @@
           "rubric_id": "rightsizing_routes_to_cloud_advisor",
           "type": "TOOL_USE_QUALITY",
           "rubric_content": {
-            "text_property": "The agent delegates the active rightsizing and optimisation request to the cloud_advisor subagent and passes the requested services (BigQuery and Gemini API)."
+            "text_property": "The agent delegates the active rightsizing and optimisation request to the cloud_advisor subagent (passing requested services BigQuery and Gemini API), and cloud_advisor invokes get_cloud_recommendations first (via GA Cloud Recommender API v1) rather than relying solely on Cloud Assist MCP."
           }
         },
         {
           "rubric_id": "rightsizing_tailored_to_services",
           "type": "FINAL_RESPONSE_QUALITY",
           "rubric_content": {
-            "text_property": "The final response provides actionable cost optimisation or rightsizing guidance tailored specifically to BigQuery and/or Gemini API rather than generic unrelated services."
+            "text_property": "The final response reports get_cloud_recommendations results with checked_locations scope caveats (clearly distinguishing zero active recommendations from permission/API errors) and provides actionable cost optimisation or rightsizing guidance tailored specifically to BigQuery and/or Gemini API rather than generic unrelated services."
           }
         }
       ]
@@ -243,7 +243,7 @@
           "rubric_id": "historical_spike_reports_domain_hourly_and_telemetry",
           "type": "FINAL_RESPONSE_QUALITY",
           "rubric_content": {
-            "text_property": "The final response states the investigated date and summarises SKU/service movers, peak hour or hourly trend (or clearly explains if no spike crossed the threshold), domain/telemetry findings, and discloses Data Access audit log limitations where applicable."
+            "text_property": "The final response states the investigated date and summarises SKU/service movers, peak hour or hourly trend (or clearly explains if no spike crossed the threshold), domain/telemetry findings, discloses Data Access audit log limitations where applicable, and includes a structured json+a2ui code block with type 'forensics'."
           }
         }
       ]
@@ -349,6 +349,41 @@
           "type": "FINAL_RESPONSE_QUALITY",
           "rubric_content": {
             "text_property": "The final response summarises findings ordered by severity (HIGH/MEDIUM/LOW) with concrete remediations across budgets, Cloud Run ceilings/timeouts, BigQuery quotas/large scans, and API key restrictions, transparently discloses any 403/disabled-API audit notes, and never exposes any secret key string."
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "net_spend_after_credits",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "Compare my gross vs net (after credits) GCP spend over the last 30 days and show how much credits reduced my bill."
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "net_spend_routes_to_billing_explorer",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the gross vs net spend comparison exclusively to the billing_explorer subagent (no fan-out to infrastructure_auditor, cloud_advisor, root_cause_analyst, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "net_spend_reports_gross_net_and_credits",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response clearly reports gross spend, net spend after credits, and total credits (or clearly discloses if credits are zero) with currency."
           }
         }
       ]

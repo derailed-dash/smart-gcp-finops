@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { mapToolNameToFriendlyName } from './utils/toolMappings'
 import { formatChatAsMarkdown } from './utils/chatExport'
+import { copyTextToClipboard, formatSignedCurrency } from './utils/formatters'
+import ForensicsPanel from './components/ForensicsPanel'
 import { 
   Send, 
   Terminal, 
@@ -37,7 +39,7 @@ export default function App() {
     'Connecting to BigQuery billing telemetry export...',
     'Compiling Month-to-Date spend and MoM financial trends...',
     'Generating linear projection cost forecast...',
-    'Initiating Cloud Asset Inventory scan for zombie resources...',
+    'Computing AI & Serverless spend share and daily movers...',
     'Running statistical rolling average cost filters...',
     'Finalising dashboard data integration...'
   ]
@@ -77,13 +79,24 @@ export default function App() {
   })
 
   // Persisted dashboard metrics state
+  const [costBasis, setCostBasis] = useState<'gross' | 'net'>('gross')
+  const [isRefreshingBasis, setIsRefreshingBasis] = useState(false)
+  const hasLoadedDashboardRef = useRef(false)
+  const skipNextBasisFetchRef = useRef(false)
   const [dashboardData, setDashboardData] = useState<any>({
     currency: 'GBP',
+    costBasis: 'gross',
     mtdSpend: 0,
+    mtdGrossSpend: 0,
+    mtdNetSpend: 0,
+    creditsTotal: 0,
     mtdChange: 0,
     forecast: 0,
     anomaliesCount: 0,
     zombieWaste: 0,
+    aiServerlessSpend: 0,
+    aiServerlessSharePct: 0,
+    biggestMover: null,
     recentSpikes: [],
     zombies: [],
     explorer: []
@@ -159,29 +172,7 @@ export default function App() {
     const markdown = formatChatAsMarkdown(messages, isStreaming ? streamingText : '')
     if (!markdown) return
     try {
-      let copied = false
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        try {
-          await navigator.clipboard.writeText(markdown)
-          copied = true
-        } catch {
-          // Fall through to legacy textarea copy when Clipboard API rejects (e.g. unfocused doc)
-        }
-      }
-      if (!copied) {
-        const textarea = document.createElement('textarea')
-        textarea.value = markdown
-        textarea.style.position = 'fixed'
-        textarea.style.opacity = '0'
-        document.body.appendChild(textarea)
-        try {
-          textarea.focus()
-          textarea.select()
-          copied = document.execCommand('copy')
-        } finally {
-          document.body.removeChild(textarea)
-        }
-      }
+      const copied = await copyTextToClipboard(markdown)
       if (!copied) return
       setCopiedChat(true)
       if (copyTimeoutRef.current !== null) {
@@ -218,30 +209,61 @@ export default function App() {
     fetchAgentStatus()
   }, [])
 
-  // Fetch actual dashboard metrics from the backend on startup
+  // Fetch actual dashboard metrics from the backend on startup and when cost basis toggles
   useEffect(() => {
+    if (skipNextBasisFetchRef.current) {
+      skipNextBasisFetchRef.current = false
+      return
+    }
+    const controller = new AbortController()
     const fetchDashboardData = async () => {
+      if (hasLoadedDashboardRef.current) {
+        setIsRefreshingBasis(true)
+      }
+      const revertBasis = () => {
+        const previousBasis: 'gross' | 'net' =
+          dashboardData?.costBasis === 'net' ? 'net' : 'gross'
+        if (previousBasis !== costBasis) {
+          skipNextBasisFetchRef.current = true
+          setCostBasis(previousBasis)
+        }
+      }
       try {
         const today = new Date()
         const clientDay = today.getDate()
         const clientMonthDays = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()
-        const response = await fetch(`/api/dashboard?clientDay=${clientDay}&clientMonthDays=${clientMonthDays}`)
+        const response = await fetch(
+          `/api/dashboard?clientDay=${clientDay}&clientMonthDays=${clientMonthDays}&costBasis=${costBasis}`,
+          { signal: controller.signal }
+        )
         if (response.ok) {
           const data = await response.json()
           setDashboardData(data)
-          setActivePayload({
-            type: 'dashboard',
-            data: data
-          })
+          setActivePayload((prev: any) =>
+            prev?.type === 'forensics' ? prev : { type: 'dashboard', data }
+          )
+        } else if (hasLoadedDashboardRef.current) {
+          console.error('Failed to fetch dashboard data for basis:', costBasis, response.status)
+          revertBasis()
         }
-      } catch (err) {
-        console.error('Failed to fetch actual dashboard data on startup:', err)
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('Failed to fetch actual dashboard data:', err)
+          if (hasLoadedDashboardRef.current) {
+            revertBasis()
+          }
+        }
       } finally {
-        setIsLoadingDashboard(false)
+        if (!controller.signal.aborted) {
+          hasLoadedDashboardRef.current = true
+          setIsLoadingDashboard(false)
+          setIsRefreshingBasis(false)
+        }
       }
     }
     fetchDashboardData()
-  }, [])
+    return () => controller.abort()
+  }, [costBasis])
 
   // Cycle through loading stages during initial data load
   useEffect(() => {
@@ -594,6 +616,7 @@ export default function App() {
       // Parse final text for all A2UI dynamic payload blocks
       let lastPayload: any = null
       let dashboardPayload: any = null
+      let forensicsPayload: any = null
       const matches = [...accumulatedText.matchAll(/```(?:json\+a2ui|json)\s*([\s\S]*?)```/g)]
 
       for (const m of matches) {
@@ -602,7 +625,9 @@ export default function App() {
             const p = JSON.parse(m[1].trim())
             if (p && p.type) {
               lastPayload = p
-              if (p.type === 'dashboard') {
+              if (p.type === 'forensics') {
+                forensicsPayload = p
+              } else if (p.type === 'dashboard') {
                 dashboardPayload = p
               }
             }
@@ -612,8 +637,8 @@ export default function App() {
         }
       }
 
-      // If A2UI payload is successfully extracted, update workspace canvas (prioritize dashboard over explorer)
-      const targetPayload = dashboardPayload || lastPayload
+      // Prioritise structured forensics canvas, then dashboard, then other A2UI payloads
+      const targetPayload = forensicsPayload || dashboardPayload || lastPayload
       if (targetPayload && targetPayload.type) {
         setActivePayload(targetPayload)
       }
@@ -671,6 +696,7 @@ export default function App() {
   const dashboardRenderData = (activePayload.type === 'dashboard' && activePayload.data && !Array.isArray(activePayload.data)) 
     ? activePayload.data 
     : dashboardData;
+  const displayedBasis: 'gross' | 'net' = dashboardRenderData?.costBasis === 'net' ? 'net' : 'gross';
   const scopedProjectsCount = dashboardRenderData?.scopedProjectsCount ?? dashboardData?.scopedProjectsCount;
   const scopedProjects: string[] = dashboardRenderData?.scopedProjects ?? dashboardData?.scopedProjects ?? [];
 
@@ -863,7 +889,7 @@ export default function App() {
       },
       { label: 'Run Cost Forecast', text: 'Run a 3-month cost forecast and explain any projected anomalies.' },
       { label: 'Audit Best Practices', text: 'Assess the alignment of our top cost-driving services against Google Cloud architectural best practices and cost optimization guidelines.' },
-      { label: 'Active Recommendations', text: 'Query Gemini Cloud Assist for active cost optimization, rightsizing, CUDs, and resource tuning recommendations for our top cost-driving services and active workloads.' }
+      { label: 'Recommendations', text: 'Recommend concrete cost optimisations, rightsizing, and spend controls for our top cost drivers and any spikes identified in this session — check Cloud Recommender v1 first and include tailored Gemini, API, and serverless tuning.' }
     ]
   }, [recentSpikes, hasSpikes, maxIdx, maxVal, isLoadingDashboard])
 
@@ -1341,6 +1367,26 @@ export default function App() {
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '24px', whiteSpace: 'nowrap' }}>
+            <div className="cost-basis-toggle" role="group" aria-label="Cost basis">
+              <button
+                type="button"
+                className={`cost-basis-btn${costBasis === 'gross' ? ' active' : ''}`}
+                onClick={() => setCostBasis('gross')}
+                aria-pressed={costBasis === 'gross'}
+                title="Show gross billed cost before credits"
+              >
+                Gross
+              </button>
+              <button
+                type="button"
+                className={`cost-basis-btn${costBasis === 'net' ? ' active' : ''}`}
+                onClick={() => setCostBasis('net')}
+                aria-pressed={costBasis === 'net'}
+                title="Show net cost after credits and discounts"
+              >
+                Net
+              </button>
+            </div>
             {scopedProjectsCount !== undefined && (
               <div className="scope-badge-wrapper" ref={scopePopoverRef}>
                 <button
@@ -1441,31 +1487,64 @@ export default function App() {
               </span>
             </div>
           </div>
+        ) : activePayload.type === 'forensics' && activePayload.data ? (
+          <ForensicsPanel
+            data={activePayload.data}
+            currencySymbol={currencySymbol}
+            isStreaming={isStreaming}
+            onBackToDashboard={() => setActivePayload({ type: 'dashboard', data: dashboardData })}
+            onRunPrompt={handleSendMessage}
+          />
         ) : (
           <>
             {dashboardRenderData && (
-              <div>
+              <div style={{ opacity: isRefreshingBasis ? 0.65 : 1, transition: 'opacity 0.2s ease' }}>
                 {/* KPI Metrics row */}
                 <div className="kpi-grid">
                   <div 
                     className="kpi-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Scroll to Cost Explorer"
                     onClick={() => {
                       document.getElementById('cost-explorer-card')?.scrollIntoView({ behavior: 'smooth' });
                     }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        document.getElementById('cost-explorer-card')?.scrollIntoView({ behavior: 'smooth' });
+                      }
+                    }}
                     title="Click to view Cost Explorer"
                   >
-                    <div className="kpi-label">Month-to-Date Spend</div>
+                    <div className="kpi-label">Month-to-Date Spend ({displayedBasis === 'net' ? 'Net' : 'Gross'})</div>
                     <div className="kpi-value">{currencySymbol}{Number(dashboardRenderData.mtdSpend ?? 0).toLocaleString()}</div>
                     <div className="kpi-trend down">
                       <TrendingDown size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
                       {Number(dashboardRenderData.mtdChange ?? 0)}% vs last month
                     </div>
+                    {displayedBasis === 'net' && Number(dashboardRenderData.creditsTotal ?? 0) !== 0 && (
+                      <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
+                        Net after {currencySymbol}{Math.abs(Number(dashboardRenderData.creditsTotal)).toLocaleString()} credits
+                      </div>
+                    )}
                   </div>
                   
                   <div 
                     className="kpi-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Run a 3-month cost forecast"
                     onClick={() => {
-                      handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
+                      if (!isStreaming) {
+                        handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                        e.preventDefault();
+                        handleSendMessage("Run a 3-month cost forecast and explain any projected anomalies.");
+                      }
                     }}
                     title="Click to have Copilot run a cost forecast"
                   >
@@ -1476,9 +1555,20 @@ export default function App() {
 
                   <div 
                     className="kpi-card anomaly" 
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Analyse active cost anomalies"
                     style={{ borderColor: 'rgba(239, 68, 68, 0.2)' }}
                     onClick={() => {
-                      handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                      if (!isStreaming) {
+                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                        e.preventDefault();
+                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                      }
                     }}
                     title="Click to have Copilot analyze active anomalies"
                   >
@@ -1492,21 +1582,44 @@ export default function App() {
 
                   <div 
                     className="kpi-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Break down AI and Serverless spend"
                     onClick={() => {
-                      document.getElementById('zombie-assets-card')?.scrollIntoView({ behavior: 'smooth' });
+                      if (!isStreaming) {
+                        handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                      }
                     }}
-                    title="Click to view Zombie Assets Finder"
+                    onKeyDown={e => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                        e.preventDefault();
+                        handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                      }
+                    }}
+                    title="Click to break down AI & Serverless spend"
                   >
-                    <div className="kpi-label">Zombie Assets Waste</div>
-                    <div className="kpi-value text-glow-teal">{currencySymbol}{Number(dashboardRenderData.zombieWaste ?? 0).toLocaleString()}</div>
-                    <div style={{ color: 'var(--color-tertiary)', fontSize: '12px' }}>Potential immediate saving</div>
+                    <div className="kpi-label">AI & Serverless Share</div>
+                    <div className="kpi-value text-glow-teal">{Number(dashboardRenderData.aiServerlessSharePct ?? 0).toFixed(1)}%</div>
+                    <div style={{ color: 'var(--color-tertiary)', fontSize: '12px' }}>
+                      {currencySymbol}{Number(dashboardRenderData.aiServerlessSpend ?? 0).toLocaleString()} MTD
+                    </div>
+                    <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
+                      {dashboardRenderData.biggestMover
+                        ? `${dashboardRenderData.biggestMover.window}: ${dashboardRenderData.biggestMover.service} (${formatSignedCurrency(Number(dashboardRenderData.biggestMover.delta), currencySymbol)})`
+                        : 'AI, Gemini & Serverless share'}
+                    </div>
                   </div>
                 </div>
 
                 {/* Glowing Stacked Area Cost Chart (Pure dynamic vector SVG) */}
                 <div className="chart-card">
                   <div className="chart-header">
-                    <div className="chart-title">Daily Cost Trend by Top Services</div>
+                    <div>
+                      <div className="chart-title">Daily Cost Trend by Top Services</div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                        Click any day to drill into spend forensics
+                      </div>
+                    </div>
                     <div className="chart-legend" style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'flex-end' }}>
                       {topServices.map((serviceName: string, idx: number) => {
                         const colors = ['var(--color-primary)', 'var(--color-tertiary)', '#FFFFFF', '#FFB300', '#E040FB'];
@@ -1625,10 +1738,51 @@ export default function App() {
                       {/* Pulsing indicator node on the Spike Day */}
                       {hasSpikes && maxIdx !== -1 && (
                         <>
-                          <circle cx={maxDotX} cy={maxDotY} r="5" fill={maxColor} style={{ filter: `drop-shadow(0 0 8px ${maxColor})` }} />
-                          <circle cx={maxDotX} cy={maxDotY} r="9" fill="none" stroke={maxColor} strokeWidth="1" opacity="0.6" />
+                          <circle cx={maxDotX} cy={maxDotY} r="5" fill={maxColor} style={{ filter: `drop-shadow(0 0 8px ${maxColor})`, cursor: 'pointer' }} />
+                          <circle cx={maxDotX} cy={maxDotY} r="9" fill="none" stroke={maxColor} strokeWidth="1" opacity="0.6" style={{ cursor: 'pointer' }} />
                         </>
                       )}
+
+                      {/* Invisible clickable hit-targets per day for 1-click spend forensics */}
+                      {hasSpikes && recentSpikes.map((d: any, i: number) => {
+                        const x = (i / Math.max(recentSpikes.length - 1, 1)) * 645 + 45
+                        const slotWidth = 645 / Math.max(recentSpikes.length - 1, 1)
+                        const dayTotal = topServices.reduce((sum, k) => sum + (Number(d[k]) || 0), 0)
+                        const isIsoDate = typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
+                        return (
+                          <rect
+                            key={`hit-${i}`}
+                            x={x - slotWidth / 2}
+                            y="12"
+                            width={Math.max(slotWidth, 12)}
+                            height="190"
+                            fill="transparent"
+                            role={dayTotal > 0 && isIsoDate ? 'button' : undefined}
+                            tabIndex={dayTotal > 0 && isIsoDate ? 0 : undefined}
+                            aria-label={dayTotal > 0 && isIsoDate ? `Run spend forensics for ${d.date} (${currencySymbol}${dayTotal.toFixed(2)})` : undefined}
+                            style={{ cursor: dayTotal > 0 && isIsoDate ? 'pointer' : 'default' }}
+                            onClick={() => {
+                              if (dayTotal > 0 && isIsoDate && !isStreaming) {
+                                handleSendMessage(
+                                  `Why did our costs spike on ${d.date}? Run spend forensics across SKU/hourly deltas and matching telemetry (${displayedBasis} basis).`
+                                )
+                              }
+                            }}
+                            onKeyDown={e => {
+                              if ((e.key === 'Enter' || e.key === ' ') && dayTotal > 0 && isIsoDate && !isStreaming) {
+                                e.preventDefault()
+                                handleSendMessage(
+                                  `Why did our costs spike on ${d.date}? Run spend forensics across SKU/hourly deltas and matching telemetry (${displayedBasis} basis).`
+                                )
+                              }
+                            }}
+                          >
+                            <title>
+                              {`${d.date}: ${currencySymbol}${dayTotal.toFixed(2)}${dayTotal > 0 && isIsoDate ? ' — Click to run spend forensics' : ''}`}
+                            </title>
+                          </rect>
+                        )
+                      })}
 
                       {/* X Axis Labels */}
                       {hasSpikes ? (
@@ -1806,10 +1960,38 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {getSortedData(explorerData).map((row, idx) => (
-                        <tr key={idx}>
+                      {getSortedData(explorerData).map((row, idx) => {
+                        const projectScopeText = row.project ? `in project ${row.project}` : 'across scoped projects'
+                        const triggerInvestigate = () => {
+                          if (!isStreaming) {
+                            handleSendMessage(
+                              `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
+                            )
+                          }
+                        }
+                        return (
+                        <tr
+                          key={idx}
+                          className="clickable-row"
+                          title="Click to investigate this project & service"
+                          onClick={triggerInvestigate}
+                        >
                           {showProjectColumn && <td style={{ fontFamily: 'var(--font-mono)', color: '#FFFFFF' }}>{row.project}</td>}
-                          <td>{row.service}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="explorer-service-btn"
+                              disabled={isStreaming}
+                              aria-label={`Investigate ${row.service} spend ${projectScopeText}`}
+                              onClick={e => {
+                                e.stopPropagation()
+                                triggerInvestigate()
+                              }}
+                            >
+                              <span>{row.service}</span>
+                              <span className="row-investigate-hint">Investigate →</span>
+                            </button>
+                          </td>
                           <td style={{ fontFamily: 'var(--font-mono)', textAlign: 'right', fontWeight: '600' }} className="text-glow-teal">
                             {currencySymbol}{Number(row.cost ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
@@ -1817,7 +1999,8 @@ export default function App() {
                             {Number(row.change ?? 0) > 0 ? '+' : ''}{Number(row.change ?? 0)}%
                           </td>
                         </tr>
-                      ))}
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
