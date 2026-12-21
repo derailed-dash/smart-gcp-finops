@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
+import threading
+import time
+from collections.abc import AsyncIterator, Iterable
 from typing import Any, ClassVar
 
 # Ensure workspace root and agent/ directory are in sys.path so finops_agent resolves
@@ -26,13 +28,18 @@ setup_logging_suppressions()
 
 import google.auth
 import google.cloud.logging
-from a2a.server.tasks import InMemoryTaskStore  # type: ignore
+from a2a.server.tasks import InMemoryTaskStore
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from finops_agent.app_utils import services
 from finops_agent.app_utils.a2a import attach_a2a_routes
+from finops_agent.app_utils.cache_utils import (
+    FORCE_REFRESH_TAG,
+    compute_project_scope_hash,
+    resolve_query_cache_ttl,
+)
 from finops_agent.app_utils.context import ALLOWED_PROJECTS_VAR
 from finops_agent.app_utils.logging_and_telemetry import setup_telemetry
 from finops_agent.app_utils.project_discovery import get_user_accessible_projects
@@ -381,6 +388,37 @@ def _get_friendly_tool_name(name: str) -> str:
     return clean.title()
 
 
+_BFF_CHAT_CACHE: dict[str, tuple[float, float, str]] = {}
+_BFF_CHAT_CACHE_LOCK = threading.Lock()
+MAX_BFF_CHAT_CACHE_ENTRIES = 128
+BFF_CHAT_CACHE_TTL_LIVE = 300  # 5 minutes for live/today/forecast/recommender queries
+BFF_CHAT_CACHE_TTL_HISTORICAL = 3600  # 60 minutes for settled past-date investigations
+
+
+def clear_bff_chat_cache() -> None:
+    """Clears all cached BFF chat responses. Useful for testing."""
+    with _BFF_CHAT_CACHE_LOCK:
+        _BFF_CHAT_CACHE.clear()
+
+
+def _build_bff_chat_cache_key(
+    user_email: str, allowed_projects: Iterable[str], message: str
+) -> str:
+    """Builds a fail-closed, tenant- and scope-isolated cache key for chat responses."""
+    scope_hash = compute_project_scope_hash(allowed_projects)
+    norm_msg = " ".join((message or "").strip().lower().split())
+    return f"{user_email.strip().lower()}::{scope_hash}::{norm_msg}"
+
+
+def _resolve_chat_cache_ttl(message: str) -> int:
+    """Returns 60m TTL for completed historical-date queries and 5m TTL for live/rolling queries."""
+    return resolve_query_cache_ttl(
+        message,
+        live_ttl=BFF_CHAT_CACHE_TTL_LIVE,
+        historical_ttl=BFF_CHAT_CACHE_TTL_HISTORICAL,
+    )
+
+
 # Custom SSE streaming chat endpoint with heartbeat
 @app.post("/api/chat/stream")
 @limiter.limit(settings.chat_rate_limit)
@@ -393,16 +431,24 @@ async def chat_stream(request: Request):
        and yields partial text chunks as they arrive while deduplicating trailing final chunks
        per LLM turn.
 
-    Includes a 15-second heartbeat to prevent intermediate proxy or Cloud Run timeouts.
+    Includes a 15-second heartbeat to prevent intermediate proxy or Cloud Run timeouts, plus
+    a fail-closed tenant-scoped response cache (bypassed via ``force_refresh: true``).
     """
     body = await request.json()
     message = body.get("message", "")
+    force_refresh = bool(body.get("force_refresh", False))
 
+    # Resolve identity and allowed project scope BEFORE any cache lookup (fail-closed)
     user_email = _get_user_email(request)
     if not user_email:
         raise HTTPException(status_code=401, detail="Authentication required.")
     allowed_projects = get_user_accessible_projects(user_email)
     ALLOWED_PROJECTS_VAR.set(allowed_projects)
+    cache_key = (
+        _build_bff_chat_cache_key(user_email, allowed_projects, message)
+        if allowed_projects and message and message.strip()
+        else ""
+    )
 
     agent_runtime_id = os.environ.get("AGENT_RUNTIME_ID")
     runner = request.app.state.runner
@@ -410,6 +456,47 @@ async def chat_stream(request: Request):
     async def event_generator():
         # Set the context variable in the generator context
         ALLOWED_PROJECTS_VAR.set(allowed_projects)
+
+        if cache_key and not force_refresh:
+            now_ts = time.time()
+            hit_entry = None
+            with _BFF_CHAT_CACHE_LOCK:
+                expired_keys = [k for k, (_, exp, _) in _BFF_CHAT_CACHE.items() if now_ts > exp]
+                for ek in expired_keys:
+                    del _BFF_CHAT_CACHE[ek]
+                if cache_key in _BFF_CHAT_CACHE:
+                    hit_entry = _BFF_CHAT_CACHE.pop(cache_key)
+                    _BFF_CHAT_CACHE[cache_key] = hit_entry
+            if hit_entry is not None:
+                created_at, _, cached_text = hit_entry
+                age_seconds = max(0, int(now_ts - created_at))
+                logger.info(
+                    "BFF chat cache HIT (age=%ds, key_prefix=%s)", age_seconds, cache_key[:40]
+                )
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "reasoning": f"⚡ Served from cache ({age_seconds}s ago, 0 LLM tokens)\n",
+                            "cached": True,
+                            "cacheAgeSeconds": age_seconds,
+                        }
+                    )
+                    + "\n\n"
+                )
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "text": cached_text,
+                            "cached": True,
+                            "cacheAgeSeconds": age_seconds,
+                        }
+                    )
+                    + "\n\n"
+                )
+                return
+
         # Yield initial status/reasoning chunk
         initial_reasoning = (
             "Routing query...\n"
@@ -432,7 +519,8 @@ async def chat_stream(request: Request):
             f"associated with any projects NOT in this list. When writing SQL queries, you MUST "
             f"restrict your filters to this project list (e.g. project.id IN ({proj_list_str})).]"
         )
-        augmented_message = message + security_guard_prompt
+        refresh_directive = f"\n\n{FORCE_REFRESH_TAG}" if force_refresh else ""
+        augmented_message = message + refresh_directive + security_guard_prompt
         message_content = types.Content(role="user", parts=[types.Part(text=augmented_message)])
 
         event_queue = asyncio.Queue()
@@ -533,10 +621,14 @@ async def chat_stream(request: Request):
         seen_function_responses = set()
         has_yielded_partial_for_turn = False
         seconds_passed = 0
+        accumulated_text_parts: list[str] = []
+        had_error = False
+        client_disconnected = False
         while True:
             # Proactively check if client has disconnected (closes tab or refreshes)
             if await request.is_disconnected():
                 logger.info("Client disconnected from chat stream.")
+                client_disconnected = True
                 break
 
             try:
@@ -553,6 +645,7 @@ async def chat_stream(request: Request):
                 break
 
             if isinstance(event, Exception):
+                had_error = True
                 logger.error(f"Error in background runner: {event}")
                 import traceback
 
@@ -604,8 +697,10 @@ async def chat_stream(request: Request):
                     if text_chunk:
                         if is_partial:
                             has_yielded_partial_for_turn = True
+                            accumulated_text_parts.append(text_chunk)
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
                         elif not has_yielded_partial_for_turn:
+                            accumulated_text_parts.append(text_chunk)
                             yield "data: " + json.dumps({"text": text_chunk}) + "\n\n"
                 if not is_partial and getattr(event.content, "parts", None):
                     has_yielded_partial_for_turn = False
@@ -675,6 +770,22 @@ async def chat_stream(request: Request):
                                 )
                 except Exception:
                     pass
+
+        if cache_key and not client_disconnected and not had_error:
+            final_text = "".join(accumulated_text_parts)
+            if (
+                final_text.strip()
+                and not final_text.lstrip().startswith("❌")
+                and "encountered an error" not in final_text.lower()
+            ):
+                ttl = _resolve_chat_cache_ttl(message)
+                now_ts = time.time()
+                with _BFF_CHAT_CACHE_LOCK:
+                    _BFF_CHAT_CACHE.pop(cache_key, None)
+                    _BFF_CHAT_CACHE[cache_key] = (now_ts, now_ts + ttl, final_text)
+                    while len(_BFF_CHAT_CACHE) > MAX_BFF_CHAT_CACHE_ENTRIES:
+                        _BFF_CHAT_CACHE.pop(next(iter(_BFF_CHAT_CACHE)))
+                logger.info("BFF chat cache WRITE (ttl=%ds, key_prefix=%s)", ttl, cache_key[:40])
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

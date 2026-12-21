@@ -691,3 +691,135 @@ def test_get_spike_forensics_parallel_preserves_context_and_probe_order(mock_con
     assert all(st is not mock_context.state for st in seen_probe_states)
     assert seen_probe_states[0] is not seen_probe_states[1]
     assert [p["domain"] for p in res["telemetry_probes"]] == ["gemini_ai", "serverless"]
+
+
+@pytest.fixture(autouse=True)
+def _reset_spike_forensics_global_cache():
+    from finops_agent.app_utils.forensics_tools import clear_spike_forensics_cache
+
+    clear_spike_forensics_cache()
+    yield
+    clear_spike_forensics_cache()
+
+
+def test_spike_forensics_cross_session_global_cache_is_scope_isolated():
+    """Verify spike forensics caches across sessions for matching allowed_projects and isolates differing scopes."""
+    from finops_agent.app_utils.forensics_tools import get_spike_forensics
+
+    sample_row = {
+        "project_id": "proj-ai",
+        "service_description": "Gemini API",
+        "sku_description": "Input Tokens",
+        "usage_unit": "tokens",
+        "labels_json": "[]",
+        "spike_day_cost": 10.0,
+        "prev_day_cost": 1.0,
+        "spike_day_usage": 100.0,
+        "prev_day_usage": 10.0,
+        "currency": "GBP",
+    }
+
+    def fake_bq(sql, tool_context=None):
+        if "AS usage_hour" in sql:
+            return [{"usage_hour": "2020-01-15T14:00:00Z", "hourly_cost": 10.0}]
+        return [sample_row]
+
+    ctx_s1 = MagicMock()
+    ctx_s1.state = {"allowed_projects": ["proj-ai"]}
+    ctx_s2 = MagicMock()
+    ctx_s2.state = {"allowed_projects": ["proj-ai"]}
+    ctx_other = MagicMock()
+    ctx_other.state = {"allowed_projects": ["proj-other"]}
+
+    with (
+        patch(
+            "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+            side_effect=fake_bq,
+        ) as mock_bq,
+        patch(
+            "finops_agent.app_utils.forensics_tools._dispatch_forensic_probe",
+            return_value={"domain": "gemini_ai"},
+        ),
+    ):
+        r1 = get_spike_forensics(date_str="2020-01-15", tool_context=ctx_s1)
+        assert mock_bq.call_count == 2
+
+        # Separate session with identical scope hits global cache (0 new BQ calls)
+        r2 = get_spike_forensics(date_str="2020-01-15", tool_context=ctx_s2)
+        assert r2 == r1
+        assert mock_bq.call_count == 2
+
+        # Separate session with different allowed_projects scope MUST miss global cache
+        get_spike_forensics(date_str="2020-01-15", tool_context=ctx_other)
+        assert mock_bq.call_count == 4
+
+
+def test_spike_forensics_force_refresh_and_live_blackboard_ttl():
+    """Verify _force_refresh bypasses both blackboard/global caches and live dates expire in blackboard."""
+    import time
+    from datetime import UTC, datetime
+
+    from finops_agent.app_utils.forensics_tools import (
+        SPIKE_FORENSICS_TTL_LIVE,
+        get_spike_forensics,
+    )
+
+    sample_row = {
+        "project_id": "proj-ai",
+        "service_description": "Gemini API",
+        "sku_description": "Input Tokens",
+        "usage_unit": "tokens",
+        "labels_json": "[]",
+        "spike_day_cost": 10.0,
+        "prev_day_cost": 1.0,
+        "spike_day_usage": 100.0,
+        "prev_day_usage": 10.0,
+        "currency": "GBP",
+    }
+
+    def fake_bq(sql, tool_context=None):
+        if "AS usage_hour" in sql:
+            return [{"usage_hour": "2020-01-15T14:00:00Z", "hourly_cost": 10.0}]
+        return [sample_row]
+
+    today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
+    ctx = MagicMock()
+    ctx.state = {"allowed_projects": ["proj-ai"]}
+
+    with (
+        patch(
+            "finops_agent.app_utils.forensics_tools.execute_cached_bigquery_sql",
+            side_effect=fake_bq,
+        ) as mock_bq,
+        patch(
+            "finops_agent.app_utils.forensics_tools._dispatch_forensic_probe",
+            return_value={"domain": "gemini_ai"},
+        ),
+    ):
+        # Historical date: populate, then force_refresh bypasses both blackboard & global cache
+        get_spike_forensics(date_str="2020-01-15", tool_context=ctx)
+        assert mock_bq.call_count == 2
+
+        ctx.state["_force_refresh"] = True
+        get_spike_forensics(date_str="2020-01-15", tool_context=ctx)
+        assert mock_bq.call_count == 4
+
+        # Live date: blackboard entry wraps cached_at and expires after SPIKE_FORENSICS_TTL_LIVE
+        ctx.state["_force_refresh"] = False
+        get_spike_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 6
+        live_key = f"spike_forensics_{today_utc}_all_all_gross"
+        assert isinstance(ctx.state[live_key], dict)
+        assert "cached_at" in ctx.state[live_key]
+
+        # Fresh live blackboard hits cache
+        get_spike_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 6
+
+        # Expired live blackboard misses blackboard (and clear global cache to force BQ re-run)
+        from finops_agent.app_utils.forensics_tools import clear_spike_forensics_cache
+
+        clear_spike_forensics_cache()
+        ctx.state[live_key]["cached_at"] = time.time() - SPIKE_FORENSICS_TTL_LIVE - 10
+        get_spike_forensics(date_str=today_utc, tool_context=ctx)
+        assert mock_bq.call_count == 8

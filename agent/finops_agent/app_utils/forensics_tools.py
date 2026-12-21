@@ -17,13 +17,16 @@ How:
     ``serviceruntime`` and Cloud Audit Log probes, strictly enforcing ``allowed_projects`` scoping.
 """
 
+import copy
 import logging
 import re
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from google.adk.tools import ToolContext
 
@@ -39,6 +42,7 @@ from finops_agent.app_utils.billing_common import (
     resolve_audit_log_service_id,
     resolve_spike_dates,
 )
+from finops_agent.app_utils.cache_utils import compute_project_scope_hash
 from finops_agent.app_utils.serverless_forensics import (
     compute_unit_economics,
     get_top_bigquery_cost_jobs,
@@ -192,7 +196,7 @@ def investigate_service_telemetry_window(
     start_time: str,
     end_time: str,
     target_projects: list[str] | None = None,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Queries Cloud Monitoring ``serviceruntime`` metrics and Cloud Audit Logs over an arbitrary
     historical UTC ``[start_time, end_time]`` window, strictly enforcing ``allowed_projects`` scoping.
@@ -487,7 +491,7 @@ def _detect_peak_spike_date(
     cost_expr: str,
     clean_project: str | None,
     clean_service: str | None,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> str | None:
     """Finds the single highest-spend UTC date over the last 30 days."""
     from finops_agent.client import standard_table_id
@@ -523,12 +527,25 @@ LIMIT 1;
     return date_str if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str) else None
 
 
+_SPIKE_FORENSICS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SPIKE_FORENSICS_CACHE_LOCK = threading.Lock()
+MAX_SPIKE_FORENSICS_CACHE = 64
+SPIKE_FORENSICS_TTL_HISTORICAL = 3600  # 60 minutes for settled past dates
+SPIKE_FORENSICS_TTL_LIVE = 120  # 2 minutes for current/future UTC dates
+
+
+def clear_spike_forensics_cache() -> None:
+    """Clears the cross-session spike forensics cache. Useful for testing."""
+    with _SPIKE_FORENSICS_CACHE_LOCK:
+        _SPIKE_FORENSICS_CACHE.clear()
+
+
 def get_spike_forensics(
     date_str: str | None = None,
     project_id: str | None = None,
     service: str | None = None,
     cost_basis: str = "gross",
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Runs deterministic SKU, unit, label, and hourly spend forensics for a spike date.
 
@@ -620,11 +637,49 @@ def get_spike_forensics(
         f"spike_forensics_{date_formatted}_{clean_project or 'all'}_"
         f"{(clean_service or 'all').lower().replace(' ', '_')}_{basis}"
     )
-    if state is not None and not isinstance(state, MagicMock):
+    global_cache_key = f"{compute_project_scope_hash(allowed_projects)}::{cache_key}"
+    today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
+    is_historical = date_formatted < today_utc
+    now_ts = time.time()
+    force_refresh = (
+        bool(state.get("_force_refresh"))
+        if (state is not None and not isinstance(state, MagicMock))
+        else False
+    )
+
+    if not force_refresh and state is not None and not isinstance(state, MagicMock):
         cached = state.get(cache_key)
         if isinstance(cached, dict):
-            logger.info(f"[BLACKBOARD HIT] Reusing cached spike forensics '{cache_key}'.")
-            return cached
+            if is_historical:
+                payload = (
+                    cached.get("payload") if isinstance(cached.get("payload"), dict) else cached
+                )
+                logger.info(f"[BLACKBOARD HIT] Reusing cached spike forensics '{cache_key}'.")
+                return payload
+            if (
+                isinstance(cached.get("payload"), dict)
+                and now_ts - float(cached.get("cached_at", 0.0)) < SPIKE_FORENSICS_TTL_LIVE
+            ):
+                logger.info(f"[BLACKBOARD HIT] Reusing cached spike forensics '{cache_key}'.")
+                return cached["payload"]
+
+    if not force_refresh:
+        with _SPIKE_FORENSICS_CACHE_LOCK:
+            expired_keys = [k for k, (exp, _) in _SPIKE_FORENSICS_CACHE.items() if now_ts > exp]
+            for ek in expired_keys:
+                del _SPIKE_FORENSICS_CACHE[ek]
+            global_entry = _SPIKE_FORENSICS_CACHE.pop(global_cache_key, None)
+            if global_entry is not None:
+                _SPIKE_FORENSICS_CACHE[global_cache_key] = global_entry
+        if global_entry is not None:
+            _, cached_payload = global_entry
+            result_copy = copy.deepcopy(cached_payload)
+            if state is not None and not isinstance(state, MagicMock):
+                state[cache_key] = (
+                    result_copy if is_historical else {"cached_at": now_ts, "payload": result_copy}
+                )
+            logger.info(f"[GLOBAL CACHE HIT] Reusing cross-session spike forensics '{cache_key}'.")
+            return result_copy
 
     extra_filters: list[str] = []
     if clean_project:
@@ -689,8 +744,8 @@ ORDER BY 1 ASC;
             sql=hourly_sql,
             tool_context=_make_thread_tool_context(tool_context, allowed_projects),
         )
-        sku_rows = sku_future.result()
-        hourly_rows = hourly_future.result()
+        sku_rows = cast(list[dict[str, Any]], sku_future.result())
+        hourly_rows = cast(list[dict[str, Any]], hourly_future.result())
 
     currency = "GBP"
     top_movers: list[dict[str, Any]] = []
@@ -797,8 +852,16 @@ ORDER BY 1 ASC;
         ai_movers = [m for m in top_movers if m["domain"] == "gemini_ai"]
         result["ai_sku_economics"] = analyse_ai_sku_economics(ai_movers)
 
+    write_ts = time.time()
     if state is not None and not isinstance(state, MagicMock):
-        state[cache_key] = result
+        state[cache_key] = result if is_historical else {"cached_at": write_ts, "payload": result}
         logger.info(f"[BLACKBOARD WRITE] Saved '{cache_key}' to session state.")
+
+    ttl = SPIKE_FORENSICS_TTL_HISTORICAL if is_historical else SPIKE_FORENSICS_TTL_LIVE
+    with _SPIKE_FORENSICS_CACHE_LOCK:
+        _SPIKE_FORENSICS_CACHE.pop(global_cache_key, None)
+        _SPIKE_FORENSICS_CACHE[global_cache_key] = (write_ts + ttl, copy.deepcopy(result))
+        while len(_SPIKE_FORENSICS_CACHE) > MAX_SPIKE_FORENSICS_CACHE:
+            _SPIKE_FORENSICS_CACHE.pop(next(iter(_SPIKE_FORENSICS_CACHE)))
 
     return result

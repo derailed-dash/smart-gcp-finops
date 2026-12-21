@@ -436,3 +436,98 @@ def test_ai_forensics_review_regressions(mock_context):
     assert "usage_start_time < TIMESTAMP(DATE_SUB" not in scoped_sql
     assert "DATE(usage_start_time) > DATE_SUB" in scoped_sql
     assert "DATE(usage_start_time) <= DATE_SUB" in scoped_sql
+
+
+@pytest.fixture(autouse=True)
+def _reset_ai_forensics_global_cache():
+    from finops_agent.app_utils.ai_forensics import clear_ai_forensics_cache
+
+    clear_ai_forensics_cache()
+    yield
+    clear_ai_forensics_cache()
+
+
+def test_ai_forensics_cross_session_global_cache_is_scope_isolated():
+    """Verify AI forensics shares cross-session cache only within identical allowed_projects scope."""
+    from finops_agent.app_utils.ai_forensics import get_ai_spend_forensics
+
+    ctx_s1 = MagicMock()
+    ctx_s1.state = {"allowed_projects": ["proj-ai"]}
+    ctx_s2 = MagicMock()
+    ctx_s2.state = {"allowed_projects": ["proj-ai"]}
+    ctx_other = MagicMock()
+    ctx_other.state = {"allowed_projects": ["proj-other"]}
+
+    mock_audit = {
+        "log_filter": "",
+        "findings": [],
+        "error_count": 0,
+        "anomaly_details": [],
+        "raw_entries_seen": 0,
+        "logging_failed": False,
+        "failed_projects": [],
+    }
+    with (
+        patch(
+            "finops_agent.app_utils.ai_forensics.execute_cached_bigquery_sql", return_value=[]
+        ) as mock_bq,
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_monitoring_window", return_value=[]
+        ),
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_audit_logs_window",
+            return_value=mock_audit,
+        ),
+    ):
+        r1 = get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx_s1)
+        assert mock_bq.call_count == 1
+
+        # Fresh session with identical allowed_projects hits global cache
+        r2 = get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx_s2)
+        assert r2 == r1
+        assert mock_bq.call_count == 1
+
+        # Fresh session with different allowed_projects MUST miss global cache
+        get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx_other)
+        assert mock_bq.call_count == 2
+
+
+def test_ai_forensics_force_refresh_bypasses_blackboard_and_global_cache():
+    """Verify _force_refresh bypasses both blackboard and cross-session AI forensics caches."""
+    from finops_agent.app_utils.ai_forensics import get_ai_spend_forensics
+
+    ctx = MagicMock()
+    ctx.state = {"allowed_projects": ["proj-ai"]}
+
+    mock_audit = {
+        "log_filter": "",
+        "findings": [],
+        "error_count": 0,
+        "anomaly_details": [],
+        "raw_entries_seen": 0,
+        "logging_failed": False,
+        "failed_projects": [],
+    }
+    with (
+        patch(
+            "finops_agent.app_utils.ai_forensics.execute_cached_bigquery_sql", return_value=[]
+        ) as mock_bq,
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_monitoring_window", return_value=[]
+        ),
+        patch(
+            "finops_agent.app_utils.ai_forensics.query_service_audit_logs_window",
+            return_value=mock_audit,
+        ),
+    ):
+        get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx)
+        assert mock_bq.call_count == 1
+
+        # Normal repeat hits blackboard
+        get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx)
+        assert mock_bq.call_count == 1
+
+        # _force_refresh bypasses both blackboard and global cache
+        ctx.state["_force_refresh"] = True
+        get_ai_spend_forensics(date_str="2020-01-15", tool_context=ctx)
+        assert mock_bq.call_count == 2

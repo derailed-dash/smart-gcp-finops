@@ -481,7 +481,7 @@ LIMIT 5;
 def get_precomputed_spend_analysis(
     days: int = 30,
     cost_basis: str = "gross",
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Pre-computes Month-to-Date (MTD) cloud costs, period-over-period trends, cost drivers,
     daily cost spikes, and Secret Manager/GCS zombie waste in Python for the given duration.
@@ -862,7 +862,7 @@ def _get_recent_top_spend_projects(
 
 
 def get_today_top_services_and_usage(
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Discovers today's top active cost and usage driving GCP services in real-time.
@@ -1182,7 +1182,7 @@ def get_today_top_services_and_usage(
 def investigate_today_service_logs(
     target_services: list[str] | None = None,
     target_projects: list[str] | None = None,
-    tool_context: ToolContext = None,
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Queries Cloud Monitoring serviceruntime metrics (primary API signal) and Cloud Audit Logs
     for detailed caller and operational metrics for target services/projects today.

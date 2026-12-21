@@ -743,7 +743,9 @@ async def test_before_model_bypass_fastpath_skips_trailing_state_events_and_uses
     from google.adk.models.llm_response import LlmResponse
     from google.genai import types
 
-    spike_prompt = "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas."
+    spike_prompt = (
+        "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas."
+    )
 
     def _make_state_ev():
         ev = MagicMock()
@@ -799,7 +801,9 @@ async def test_before_model_bypass_fastpath_skips_trailing_state_events_and_uses
     ctx_after_model.user_id = "test-user@example.com"
     ctx_after_model.state = {"allowed_projects": ["proj-1"]}
     ctx_after_model.user_content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
-    ctx_after_model.session = MagicMock(id="sess-after-model", events=[user_ev, model_ev, _make_state_ev()])
+    ctx_after_model.session = MagicMock(
+        id="sess-after-model", events=[user_ev, model_ev, _make_state_ev()]
+    )
     assert await before_model_bypass(ctx_after_model) is None
 
     # 4. Trailing state-delta event after empty consolidated subagent event -> must NOT re-dispatch
@@ -822,5 +826,7 @@ async def test_before_model_bypass_fastpath_skips_trailing_state_events_and_uses
     ctx_after_cons.user_id = "test-user@example.com"
     ctx_after_cons.state = {"allowed_projects": ["proj-1"]}
     ctx_after_cons.user_content = types.Content(role="user", parts=[types.Part(text=spike_prompt)])
-    ctx_after_cons.session = MagicMock(id="sess-after-cons", events=[empty_cons_ev, _make_state_ev()])
+    ctx_after_cons.session = MagicMock(
+        id="sess-after-cons", events=[empty_cons_ev, _make_state_ev()]
+    )
     assert await before_model_bypass(ctx_after_cons) is None

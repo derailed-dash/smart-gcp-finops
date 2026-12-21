@@ -17,6 +17,11 @@ from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.tools import BaseTool, ToolContext
 from google.genai import types
 
+from finops_agent.app_utils.cache_utils import (
+    extract_iso_dates,
+    resolve_query_cache_ttl,
+    strip_force_refresh_directive,
+)
 from finops_agent.config import settings
 
 logger = logging.getLogger(__name__)
@@ -37,7 +42,72 @@ agent_query_cache_manager = AgentQueryCacheManager()
 _AGENT_QUERY_CACHE = agent_query_cache_manager.query_cache
 _AGENT_CACHE_LOCK = agent_query_cache_manager.cache_lock
 
-AGENT_CACHE_TTL = 300  # 5 minutes
+MAX_AGENT_QUERY_CACHE = 128
+AGENT_CACHE_TTL = 300  # 5 minutes for live/rolling queries
+AGENT_CACHE_TTL_HISTORICAL = 3600  # 60 minutes for settled historical dates
+
+
+def _extract_iso_dates(text: str) -> set[str]:
+    """Extracts YYYY-MM-DD date tokens from free-form query text."""
+    return extract_iso_dates(text)
+
+
+def _resolve_agent_cache_ttl(query: str) -> int:
+    """Returns 60m TTL for settled past-date investigations and 5m TTL otherwise."""
+    return resolve_query_cache_ttl(
+        query,
+        live_ttl=AGENT_CACHE_TTL,
+        historical_ttl=AGENT_CACHE_TTL_HISTORICAL,
+    )
+
+
+def _extract_raw_inbound_user_query(ctx: CallbackContext) -> str:
+    """Returns the raw active inbound user query text, skipping trailing state-delta events.
+
+    On VertexAiSessionService (Agent Runtime), before_agent_discover_projects can append
+    content-less state-delta events after the user event or leave events empty on turn 1.
+    Returns "" when the latest content-bearing event is not a plain user prompt.
+    """
+    events = (
+        ctx.session.events
+        if (ctx.session and hasattr(ctx.session, "events") and ctx.session.events)
+        else []
+    )
+    last_content_ev = None
+    for ev in reversed(events):
+        ev_content = getattr(ev, "content", None)
+        ev_parts = getattr(ev_content, "parts", None) if ev_content is not None else None
+        if ev_parts or _has_function_responses(ev):
+            last_content_ev = ev
+            break
+
+    if last_content_ev is not None:
+        if (
+            _get_event_role(last_content_ev) == "user"
+            and not _has_function_responses(last_content_ev)
+            and not _has_consolidated_subagent_result(last_content_ev)
+        ):
+            return _extract_user_query_text(last_content_ev).strip()
+        return ""
+
+    user_content = getattr(ctx, "user_content", None)
+    uc_parts = getattr(user_content, "parts", None) if user_content is not None else None
+    if isinstance(uc_parts, (list, tuple)) and uc_parts:
+        has_fr = any(getattr(p, "function_response", None) is not None for p in uc_parts)
+        has_consolidated = any(_is_consolidated_subagent_part(p) for p in uc_parts)
+        if not has_fr and not has_consolidated:
+            return "".join(
+                text
+                for p in uc_parts
+                if isinstance((text := getattr(p, "text", None)), str) and text
+            ).strip()
+    return ""
+
+
+def _extract_latest_inbound_user_query(ctx: CallbackContext) -> str:
+    """Returns the active inbound user query text with any refresh directive stripped."""
+    cleaned, _ = strip_force_refresh_directive(_extract_raw_inbound_user_query(ctx))
+    return cleaned
 
 
 def _get_cache_scope(ctx: CallbackContext) -> str | None:
@@ -102,27 +172,24 @@ def _extract_user_query_text(event: Any) -> str:
 async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs) -> None:
     """Uses a fast model to verify semantic query equivalence, skipping main agent execution on a match."""
     ctx = callback_context
-    # Always clear any prior turn's cached response so misses or auth-denied turns never replay stale state
-    # (ADK State does not implement .pop() or __delitem__, so assign None only when currently set)
+    # Always clear any prior turn's cached response and refresh flag so misses or auth-denied turns
+    # never replay stale state (ADK State does not implement .pop() or __delitem__).
     if ctx.state.get("cached_agent_response") is not None:
         ctx.state["cached_agent_response"] = None
+    if ctx.state.get("_force_refresh"):
+        ctx.state["_force_refresh"] = False
 
     scope = _get_cache_scope(ctx)
     if scope is None:
         return
     scope_prefix = f"{scope}::"
 
-    user_query = ""
-    if ctx.session and hasattr(ctx.session, "events") and ctx.session.events:
-        last_ev = ctx.session.events[-1]
-        if (
-            _get_event_role(last_ev) != "user"
-            or _has_function_responses(last_ev)
-            or _has_consolidated_subagent_result(last_ev)
-        ):
-            return
-        user_query = _extract_user_query_text(last_ev).strip()
-
+    raw_query = _extract_raw_inbound_user_query(ctx)
+    user_query, force_refresh = strip_force_refresh_directive(raw_query)
+    if force_refresh:
+        ctx.state["_force_refresh"] = True
+        logger.info("Force refresh directive detected; bypassing Layer 2 agent query cache.")
+        return
     if not user_query:
         return
 
@@ -152,7 +219,9 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
     if local_match_full_key:
         with agent_query_cache_manager.cache_lock:
             if local_match_full_key in agent_query_cache_manager.query_cache:
-                _, cached_text = agent_query_cache_manager.query_cache[local_match_full_key]
+                cached_entry = agent_query_cache_manager.query_cache.pop(local_match_full_key)
+                agent_query_cache_manager.query_cache[local_match_full_key] = cached_entry
+                _, cached_text = cached_entry
                 logger.debug(
                     "🎯 Fast Local Cache HIT! Matched exact query '%s' to cached key '%s'",
                     user_query,
@@ -160,6 +229,20 @@ async def before_agent_cache_lookup(callback_context: CallbackContext, **kwargs)
                 )
                 ctx.state["cached_agent_response"] = cached_text
                 return
+
+    # Skip the semantic LLM call for deterministic 1-click UI prompts (exact match already ran above)
+    # and restrict candidates to matching ISO dates so different days never pay a wasted LLM round-trip.
+    if _match_deterministic_inbound_route(user_query) is not None:
+        return
+
+    user_dates = _extract_iso_dates(user_query)
+    compatible_queries = {
+        raw_q: full_k
+        for raw_q, full_k in active_queries.items()
+        if _extract_iso_dates(raw_q) == user_dates
+    }
+    if not compatible_queries:
+        return
 
     try:
         from finops_agent.agent import genai_client
@@ -177,7 +260,7 @@ If no match exists, reply with 'NONE'. Do not include any other text or reasonin
 User Query: "{user_query}"
 
 Cached Queries List:
-{chr(10).join(f"- {q}" for q in active_queries)}
+{chr(10).join(f"- {q}" for q in compatible_queries)}
 """
         interaction = client.interactions.create(
             model=settings.fast_model,
@@ -193,12 +276,13 @@ Cached Queries List:
 
         matched_query = interaction.output_text.strip() if interaction.output_text else "NONE"
         matched_query = matched_query.strip("`'\" \n\r")
-        matched_full_key = active_queries.get(matched_query)
+        matched_full_key = compatible_queries.get(matched_query)
         cached_text = None
         if matched_full_key:
             with agent_query_cache_manager.cache_lock:
-                cached_entry = agent_query_cache_manager.query_cache.get(matched_full_key)
-                if cached_entry is not None:
+                if matched_full_key in agent_query_cache_manager.query_cache:
+                    cached_entry = agent_query_cache_manager.query_cache.pop(matched_full_key)
+                    agent_query_cache_manager.query_cache[matched_full_key] = cached_entry
                     _, cached_text = cached_entry
 
         if matched_full_key and cached_text is not None:
@@ -546,41 +630,10 @@ async def before_model_bypass(
                     return LlmResponse(content=content)
 
         # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts.
-        # On VertexAiSessionService (Agent Runtime), before_agent_discover_projects can append
-        # trailing content-less state-delta events after the user event (or leave events empty
-        # on the first turn), so skip content-less trailing events and fall back to user_content.
         # In ADK 2.17.1, mode="task" and mode="single_turn" subagents are wrapped as
         # _TaskAgentTool tools (NOT transfer_to_agent targets), so delegate via
         # FunctionCall(name=target_agent, args={"request": user_query}).
-        last_content_ev = None
-        for ev in reversed(events):
-            ev_content = getattr(ev, "content", None)
-            ev_parts = getattr(ev_content, "parts", None) if ev_content is not None else None
-            if ev_parts or _has_function_responses(ev):
-                last_content_ev = ev
-                break
-
-        user_query = ""
-        if last_content_ev is not None:
-            if (
-                _get_event_role(last_content_ev) == "user"
-                and not _has_function_responses(last_content_ev)
-                and not _has_consolidated_subagent_result(last_content_ev)
-            ):
-                user_query = _extract_user_query_text(last_content_ev)
-        else:
-            user_content = getattr(ctx, "user_content", None)
-            uc_parts = getattr(user_content, "parts", None) if user_content is not None else None
-            if isinstance(uc_parts, (list, tuple)) and uc_parts:
-                has_fr = any(getattr(p, "function_response", None) is not None for p in uc_parts)
-                has_consolidated = any(_is_consolidated_subagent_part(p) for p in uc_parts)
-                if not has_fr and not has_consolidated:
-                    user_query = "".join(
-                        text
-                        for p in uc_parts
-                        if isinstance((text := getattr(p, "text", None)), str) and text
-                    )
-
+        user_query = _extract_latest_inbound_user_query(ctx)
         if target_agent := _match_deterministic_inbound_route(user_query):
             logger.info(
                 "Fast-path inbound routing: bypassing root_agent LLM call -> delegate '%s'.",
@@ -645,15 +698,26 @@ async def after_agent_save_cache(
                     )
                     break
 
+    if user_query:
+        user_query, _ = strip_force_refresh_directive(user_query)
+    if ctx.state.get("_force_refresh"):
+        ctx.state["_force_refresh"] = False
+
     if user_query and final_text and not final_text.lstrip().startswith("❌"):
         now = time.time()
+        ttl = _resolve_agent_cache_ttl(user_query)
         scoped_key = f"{scope}::{user_query.strip()}"
         with agent_query_cache_manager.cache_lock:
+            agent_query_cache_manager.query_cache.pop(scoped_key, None)
             agent_query_cache_manager.query_cache[scoped_key] = (
-                now + AGENT_CACHE_TTL,
+                now + ttl,
                 final_text,
             )
-        logger.debug("Saved agent response to ADK cache for key: %s", scoped_key)
+            while len(agent_query_cache_manager.query_cache) > MAX_AGENT_QUERY_CACHE:
+                agent_query_cache_manager.query_cache.pop(
+                    next(iter(agent_query_cache_manager.query_cache))
+                )
+        logger.debug("Saved agent response to ADK cache (ttl=%ds) for key: %s", ttl, scoped_key)
 
     return None
 
