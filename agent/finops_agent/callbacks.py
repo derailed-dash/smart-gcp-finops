@@ -7,6 +7,7 @@ How: Subclasses `BasePlugin` and implements callback protocols from the ADK fram
 import logging
 import threading
 import time
+import uuid
 from typing import Any
 
 from google.adk.agents.callback_context import CallbackContext
@@ -372,6 +373,60 @@ class FinOpsTelemetryPlugin(BasePlugin):
         return tool_response
 
 
+_DETERMINISTIC_INBOUND_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        (
+            "why did our costs spike",
+            "run spend forensics",
+            "identify and analyze the recent cost anomalies",
+            "break down our gemini, ai, and cloud run spend",
+        ),
+        "root_cause_analyst",
+    ),
+    (
+        (
+            "run a 3-month cost forecast",
+            "query our bigquery billing export to show top spend drivers",
+            "show my top 3 cost drivers",
+        ),
+        "billing_explorer",
+    ),
+    (
+        ("run a cloud asset inventory scan across all projects to detect zombie resources",),
+        "infrastructure_auditor",
+    ),
+    (
+        ("recommend concrete cost optimisations, rightsizing, and spend controls",),
+        "cloud_advisor",
+    ),
+    (
+        (
+            "assess the alignment of our top cost-driving services against google cloud architectural best practices",
+        ),
+        "knowledge_assistant",
+    ),
+)
+
+_MULTI_DOMAIN_AUDIT_MARKERS: tuple[str, ...] = (
+    "full audit",
+    "comprehensive review",
+    "complete environment analysis",
+)
+
+
+def _match_deterministic_inbound_route(query: str) -> str | None:
+    """Return a target subagent name for unambiguous 1-click UI prompts, or None to use LLM routing."""
+    normalised = " ".join((query or "").strip().lower().split())
+    if not normalised or any(marker in normalised for marker in _MULTI_DOMAIN_AUDIT_MARKERS):
+        return None
+    matched_agents = {
+        target_agent
+        for phrases, target_agent in _DETERMINISTIC_INBOUND_ROUTES
+        if any(phrase in normalised for phrase in phrases)
+    }
+    return next(iter(matched_agents)) if len(matched_agents) == 1 else None
+
+
 async def before_model_bypass(
     callback_context: CallbackContext,
     **kwargs,
@@ -487,6 +542,36 @@ async def before_model_bypass(
                 new_part = types.Part(text=combined_text)
                 content = types.Content(role="model", parts=[new_part])
                 return LlmResponse(content=content)
+
+        # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts.
+        # In ADK 2.17.1, mode="task" and mode="single_turn" subagents are wrapped as
+        # _TaskAgentTool tools (NOT transfer_to_agent targets), so delegate via
+        # FunctionCall(name=target_agent, args={"request": user_query}).
+        if (
+            _get_event_role(last_ev) == "user"
+            and not _has_function_responses(last_ev)
+            and not _has_consolidated_subagent_result(last_ev)
+        ):
+            user_query = _extract_user_query_text(last_ev)
+            if target_agent := _match_deterministic_inbound_route(user_query):
+                logger.info(
+                    "Fast-path inbound routing: bypassing root_agent LLM call -> delegate '%s'.",
+                    target_agent,
+                )
+                return LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part(
+                                function_call=types.FunctionCall(
+                                    id=f"fastpath_{uuid.uuid4().hex[:8]}",
+                                    name=target_agent,
+                                    args={"request": user_query},
+                                )
+                            )
+                        ],
+                    )
+                )
 
     return None
 

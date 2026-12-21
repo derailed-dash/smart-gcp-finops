@@ -507,3 +507,227 @@ async def test_clean_history_chained_into_bypass_preserves_a2ui_payloads():
     await before_agent_clean_history(ctx_asym_b)
     assert len(ctx_asym_b.session.events) == 2
     assert ctx_asym_b.session.events[1] is fc_ev_b
+
+
+@pytest.mark.asyncio
+async def test_before_model_bypass_deterministic_inbound_fastpath():
+    """Verify known 1-click UI prompts bypass the inbound root_agent LLM call directly."""
+    from unittest.mock import MagicMock
+
+    from finops_agent.callbacks import _match_deterministic_inbound_route, before_model_bypass
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    cases = [
+        (
+            "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas and matching telemetry.",
+            "root_cause_analyst",
+        ),
+        (
+            "Identify and analyze the recent cost anomalies and explain what caused them.",
+            "root_cause_analyst",
+        ),
+        (
+            "Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.",
+            "root_cause_analyst",
+        ),
+        (
+            "Run a 3-month cost forecast and explain any projected anomalies.",
+            "billing_explorer",
+        ),
+        (
+            "Query our BigQuery billing export to show top spend drivers and service utilization over the last 30 days.",
+            "billing_explorer",
+        ),
+        ("Show my top 3 cost drivers", "billing_explorer"),
+        (
+            "Run a Cloud Asset Inventory scan across all projects to detect zombie resources, unattached persistent disks, and unused storage.",
+            "infrastructure_auditor",
+        ),
+        (
+            "Recommend concrete cost optimisations, rightsizing, and spend controls for our top cost drivers.",
+            "cloud_advisor",
+        ),
+        (
+            "Assess the alignment of our top cost-driving services against Google Cloud architectural best practices and cost optimization guidelines.",
+            "knowledge_assistant",
+        ),
+    ]
+
+    for query, expected_agent in cases:
+        assert _match_deterministic_inbound_route(query) == expected_agent
+
+        ev = MagicMock()
+        ev.author = "user"
+        ev.role = "user"
+        ev.content = types.Content(role="user", parts=[types.Part(text=query)])
+        ev.get_function_calls.return_value = []
+        ev.get_function_responses.return_value = []
+
+        ctx = MagicMock(spec=CallbackContext)
+        ctx.agent_name = "root_agent"
+        ctx.user_id = "test-user@example.com"
+        ctx.state = {"allowed_projects": ["proj-1"]}
+        ctx.session = MagicMock(id="sess-fastpath", events=[ev])
+
+        resp = await before_model_bypass(ctx)
+        assert isinstance(resp, LlmResponse)
+        fc = resp.content.parts[0].function_call
+        assert fc is not None
+        assert (fc.id or "").startswith("fastpath_")
+        assert fc.name == expected_agent
+        assert fc.args == {"request": query}
+
+    # Free-form, multi-domain markers, and multi-route collisions fall through to root_agent LLM routing
+    assert _match_deterministic_inbound_route("Can you explain how billing exports work?") is None
+    assert (
+        _match_deterministic_inbound_route(
+            "Run a full audit including why did our costs spike and zombie resources."
+        )
+        is None
+    )
+    assert (
+        _match_deterministic_inbound_route(
+            "Show my top 3 cost drivers and run a Cloud Asset Inventory scan across all projects to detect zombie resources."
+        )
+        is None
+    )
+
+    # Empty/whitespace consolidated subagent results must NOT fall through and re-dispatch
+    empty_consolidated_ev = MagicMock()
+    empty_consolidated_ev.author = "user"
+    empty_consolidated_ev.role = "user"
+    empty_consolidated_ev.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=(
+                    "Why did our costs spike? "
+                    "[Context: Subagent 'root_cause_analyst' returned result:\n   ]"
+                )
+            )
+        ],
+    )
+    empty_consolidated_ev.get_function_calls.return_value = []
+    empty_consolidated_ev.get_function_responses.return_value = []
+    ctx_empty_return = MagicMock(spec=CallbackContext)
+    ctx_empty_return.agent_name = "root_agent"
+    ctx_empty_return.user_id = "test-user@example.com"
+    ctx_empty_return.state = {"allowed_projects": ["proj-1"]}
+    ctx_empty_return.session = MagicMock(id="sess-empty-return", events=[empty_consolidated_ev])
+    assert await before_model_bypass(ctx_empty_return) is None
+
+    # Return-trip subagent results still take precedence over inbound fast-path
+    consolidated_ev = MagicMock()
+    consolidated_ev.author = "user"
+    consolidated_ev.role = "user"
+    consolidated_ev.content = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=(
+                    "Why did our costs spike? "
+                    "[Context: Subagent 'root_cause_analyst' returned result:\nDone.]"
+                )
+            )
+        ],
+    )
+    consolidated_ev.get_function_calls.return_value = []
+    consolidated_ev.get_function_responses.return_value = []
+    ctx_return = MagicMock(spec=CallbackContext)
+    ctx_return.agent_name = "root_agent"
+    ctx_return.user_id = "test-user@example.com"
+    ctx_return.state = {"allowed_projects": ["proj-1"]}
+    ctx_return.session = MagicMock(id="sess-return", events=[consolidated_ev])
+    resp_return = await before_model_bypass(ctx_return)
+    assert isinstance(resp_return, LlmResponse)
+    assert resp_return.content.parts[0].function_call is None
+    assert "Done." in resp_return.content.parts[0].text
+
+
+@pytest.mark.asyncio
+async def test_inbound_fastpath_executes_task_and_single_turn_subagents_via_adk_runner():
+    """Verify fast-path FunctionCall dispatches real mode='task' and mode='single_turn' subagents in ADK Runner."""
+    from collections.abc import AsyncGenerator
+
+    from finops_agent.callbacks import before_agent_clean_history, before_model_bypass
+    from google.adk.agents import Agent
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.adk.runners import InMemoryRunner
+    from google.genai import types
+
+    class _FailIfCalledLlm(BaseLlm):
+        model: str = "fail-if-called"
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse, None]:
+            raise AssertionError("root_agent LLM must not be called on deterministic fast-path")
+            yield  # pragma: no cover
+
+    def _canned_subagent_cb(reply_text: str):
+        async def _cb(callback_context, llm_request):
+            return LlmResponse(
+                content=types.Content(role="model", parts=[types.Part(text=reply_text)])
+            )
+
+        return _cb
+
+    rca_reply = "RCA_TASK_RESULT: Spike caused by Gemini Helium volume."
+    ka_reply = "KA_SINGLE_TURN_RESULT: Apply context caching per GCP docs."
+
+    rca = Agent(
+        name="root_cause_analyst",
+        model=_FailIfCalledLlm(),
+        description="Analyses cost spikes.",
+        instruction="Analyse spikes.",
+        mode="task",
+        before_model_callback=_canned_subagent_cb(rca_reply),
+    )
+    ka = Agent(
+        name="knowledge_assistant",
+        model=_FailIfCalledLlm(),
+        description="Answers best-practice questions.",
+        instruction="Answer best practices.",
+        mode="single_turn",
+        before_model_callback=_canned_subagent_cb(ka_reply),
+    )
+    coordinator = Agent(
+        name="root_agent",
+        model=_FailIfCalledLlm(),
+        instruction="Delegate.",
+        sub_agents=[rca, ka],
+        before_agent_callback=[before_agent_clean_history],
+        before_model_callback=before_model_bypass,
+    )
+
+    runner = InMemoryRunner(agent=coordinator, app_name="test_fastpath_app")
+    for prompt, expected in (
+        (
+            "Why did our costs spike on 2026-12-20? Run spend forensics across SKU/hourly deltas.",
+            rca_reply,
+        ),
+        (
+            "Assess the alignment of our top cost-driving services against Google Cloud architectural best practices.",
+            ka_reply,
+        ),
+    ):
+        session = await runner.session_service.create_session(
+            app_name="test_fastpath_app",
+            user_id="test-user@example.com",
+            state={"allowed_projects": ["proj-1"]},
+        )
+        texts: list[str] = []
+        async for ev in runner.run_async(
+            user_id="test-user@example.com",
+            session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text=prompt)]),
+        ):
+            if ev.content and ev.content.parts:
+                for p in ev.content.parts:
+                    if p.text:
+                        texts.append(p.text)
+        assert any(expected in t for t in texts), f"Expected {expected!r} in {texts!r}"
