@@ -1565,7 +1565,7 @@ export default function App() {
                     const isCreditCoveredNet =
                       displayedBasis === 'net' &&
                       Number(dashboardRenderData.mtdGrossSpend ?? 0) > 0 &&
-                      Number(dashboardRenderData.mtdNetSpend ?? 0) <= 0.01;
+                      Number(dashboardRenderData.mtdNetSpend ?? 0) < 0.005;
                     return (
                       <div
                         className={hasAnomalies ? 'kpi-card anomaly' : 'kpi-card'}

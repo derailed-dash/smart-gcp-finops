@@ -7,6 +7,7 @@ How: Subclasses `BasePlugin` and implements callback protocols from the ADK fram
 import logging
 import threading
 import time
+import uuid
 from typing import Any
 
 from google.adk.agents.callback_context import CallbackContext
@@ -414,14 +415,16 @@ _MULTI_DOMAIN_AUDIT_MARKERS: tuple[str, ...] = (
 
 
 def _match_deterministic_inbound_route(query: str) -> str | None:
-    """Return a target subagent name for known 1-click UI prompts, or None to use LLM routing."""
+    """Return a target subagent name for unambiguous 1-click UI prompts, or None to use LLM routing."""
     normalised = " ".join((query or "").strip().lower().split())
     if not normalised or any(marker in normalised for marker in _MULTI_DOMAIN_AUDIT_MARKERS):
         return None
-    for phrases, target_agent in _DETERMINISTIC_INBOUND_ROUTES:
-        if any(phrase in normalised for phrase in phrases):
-            return target_agent
-    return None
+    matched_agents = {
+        target_agent
+        for phrases, target_agent in _DETERMINISTIC_INBOUND_ROUTES
+        if any(phrase in normalised for phrase in phrases)
+    }
+    return next(iter(matched_agents)) if len(matched_agents) == 1 else None
 
 
 async def before_model_bypass(
@@ -540,12 +543,19 @@ async def before_model_bypass(
                 content = types.Content(role="model", parts=[new_part])
                 return LlmResponse(content=content)
 
-        # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts
-        if _get_event_role(last_ev) == "user" and not _has_function_responses(last_ev):
+        # Scenario C: Deterministic inbound fast-path for known 1-click UI prompts.
+        # In ADK 2.17.1, mode="task" and mode="single_turn" subagents are wrapped as
+        # _TaskAgentTool tools (NOT transfer_to_agent targets), so delegate via
+        # FunctionCall(name=target_agent, args={"request": user_query}).
+        if (
+            _get_event_role(last_ev) == "user"
+            and not _has_function_responses(last_ev)
+            and not _has_consolidated_subagent_result(last_ev)
+        ):
             user_query = _extract_user_query_text(last_ev)
             if target_agent := _match_deterministic_inbound_route(user_query):
                 logger.info(
-                    "Fast-path inbound routing: bypassing root_agent LLM call -> transfer_to_agent('%s').",
+                    "Fast-path inbound routing: bypassing root_agent LLM call -> delegate '%s'.",
                     target_agent,
                 )
                 return LlmResponse(
@@ -554,8 +564,9 @@ async def before_model_bypass(
                         parts=[
                             types.Part(
                                 function_call=types.FunctionCall(
-                                    name="transfer_to_agent",
-                                    args={"agent_name": target_agent},
+                                    id=f"fastpath_{uuid.uuid4().hex[:8]}",
+                                    name=target_agent,
+                                    args={"request": user_query},
                                 )
                             )
                         ],

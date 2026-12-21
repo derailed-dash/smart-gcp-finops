@@ -519,4 +519,7 @@ def test_get_actual_dashboard_metrics_clamps_negative_net_forecast_and_tiny_mtd(
 
     metrics = get_actual_dashboard_metrics(cost_basis="net", client_day=21, client_month_days=31)
     assert metrics["mtdSpend"] == 0.0
+    assert str(metrics["mtdSpend"]) == "0.0"
+    assert metrics["mtdNetSpend"] == 0.0
+    assert str(metrics["mtdNetSpend"]) == "0.0"
     assert metrics["forecast"] == 0.0

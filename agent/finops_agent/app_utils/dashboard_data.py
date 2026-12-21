@@ -491,7 +491,7 @@ def get_actual_dashboard_metrics(
         "costBasis": basis,
         "mtdSpend": mtd_spend,
         "mtdGrossSpend": round(mtd_gross_spend, 2),
-        "mtdNetSpend": round(mtd_net_spend, 2),
+        "mtdNetSpend": 0.0 if abs(mtd_net_spend) < 0.005 else round(mtd_net_spend, 2),
         "creditsTotal": round(mtd_net_spend - mtd_gross_spend, 2),
         "mtdChange": mtd_change,
         "forecast": forecast,
