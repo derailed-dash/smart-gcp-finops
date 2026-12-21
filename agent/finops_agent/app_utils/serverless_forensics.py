@@ -72,12 +72,19 @@ _MAX_RUN_LIST_PAGES = 20
 _DISCOVERY_BUILD_LOCK = DISCOVERY_BUILD_LOCK
 
 
-def build_google_api_client(service_name: str, version: str, creds: Any) -> Any:
-    """Builds an isolated googleapiclient discovery resource safe for single-thread use."""
+def build_google_api_client(
+    service_name: str, version: str, creds: Any, timeout_seconds: int = 15
+) -> Any:
+    """Builds an isolated googleapiclient discovery resource with an explicit socket timeout."""
+    import google_auth_httplib2
+    import httplib2
     from googleapiclient.discovery import build
 
+    authed_http = google_auth_httplib2.AuthorizedHttp(
+        creds, http=httplib2.Http(timeout=timeout_seconds)
+    )
     with _DISCOVERY_BUILD_LOCK:
-        return build(service_name, version, credentials=creds, cache_discovery=False)
+        return build(service_name, version, http=authed_http, cache_discovery=False)
 
 
 def is_non_prod_name(name: str) -> bool:

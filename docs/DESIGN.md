@@ -85,3 +85,11 @@ A glassmorphic vertical scanning _visual sync overlay_ triggers automatically wh
 *   **Copy Chat as Markdown**: A header button (`Copy` / `Check`) formats the conversation via `formatChatAsMarkdown()` (stripping fenced `json+a2ui` blocks for readability) and copies it to the clipboard with a hidden `<textarea>` fallback and 2-second confirmation icon.
 *   **Deep-Link Prompt Prefill**: Reading `?prompt=...` on mount pre-fills the chat composer input and removes the query parameter from browser history without auto-sending, supporting 1-click links from hourly fast-burn alert digests.
 
+### 8. Forensic Investigation Canvas (`forensics` A2UI), Gross/Net Toggle & Drill-Downs
+
+*   **Gross / Net Segmented Toggle**: Header pill control (`Gross` | `Net`) refetches `/api/dashboard?costBasis=gross|net`, dims the dashboard subtly during refresh, labels the MTD card with active basis, and surfaces the net-after-credits amount when credits are non-zero.
+*   **AI & Serverless Share KPI Card**: Replaces the top-level Zombie Assets Waste card with AI/Gemini & Serverless share (% and MTD spend) plus the latest DoD/MoM **Biggest Mover** delta; clicking drills into a 7-day AI & Cloud Run breakdown.
+*   **1-Click Drill-Downs**: Every day on the daily cost SVG chart has a clickable hit-target launching historical spike forensics for that UTC date, and every row in the Cost Explorer table highlights with an `Investigate →` hint to trigger SKU/hourly/telemetry drill-down.
+*   **`ForensicsPanel` Component**: Dedicated obsidian-card view rendering domain/basis/date badges, an hourly UTC spike bar chart (peak hour in coral `#EF4444`), a SKU & unit delta table, status-coded telemetry evidence cards, a copyable `gcloud` guardrail command, and 1-click **Audit Guardrails** / **Recommendations** action buttons.
+*   **Brand Identity & Fresh Delivery**: Custom emerald/teal waveform-and-sparkle favicon (`frontend/public/favicon.svg`) and `Cache-Control: no-cache, no-store, must-revalidate` on `index.html` responses.
+

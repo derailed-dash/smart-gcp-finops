@@ -146,7 +146,7 @@ def test_chat_stream_remote(mock_model_validate, mock_vertex_client):
             )
             assert response.status_code == 200
             content = response.text
-            assert "Routing query to Gemini Enterprise Agent Runtime" in content
+            assert "Routing query..." in content
             assert "Hello from Remote Agent Runtime!" in content
             assert captured_run_configs == [{"streaming_mode": "sse"}]
     finally:
@@ -596,3 +596,14 @@ def test_chat_stream_remote_sse_deduplicates_per_turn_without_dropping_next_turn
     finally:
         AppState.reset_remote_agent_engine()
         AppState.remote_sessions.clear()
+
+
+def test_spa_index_html_disables_browser_caching():
+    """Verify SPA fallback serves both deep routes and /index.html with no-cache headers."""
+    for path in ("/some-spa-route", "/index.html"):
+        response = client.get(path)
+        assert response.status_code == 200, f"Expected 200 for {path}, got {response.status_code}"
+        cache_control = response.headers.get("cache-control", "")
+        assert "no-cache" in cache_control
+        assert "no-store" in cache_control
+        assert "must-revalidate" in cache_control

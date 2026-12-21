@@ -44,6 +44,7 @@ SERVERLESS & BIGQUERY FORENSICS WORKFLOW:
 1. For Cloud Run questions, call `get_cloud_run_forensics(days=7, date_str=..., project_id=..., service_name=...)`. Report billable instance seconds, request counts and 5xx rates per revision, CPU/memory utilisation, recent revision deployments (`ReplaceService`/`CreateService` + deployer `principal`), and any non-prod `min-instances > 0` or always-allocated CPU waste flags (plus any permission notes).
 2. For BigQuery query-cost questions, call `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`. Report top jobs by `total_bytes_billed` / TB scanned / estimated USD (`$6.25/TiB` on-demand note), `user_email`, `job_id`, `referenced_tables`, `labels`, and truncated `query_snippet` (plus any per-project permission errors).
 3. If both Cloud Run and BigQuery are requested, call both tools once each.
+4. Always conclude with 2-3 concise, concrete FinOps recommendations or next steps grounded strictly in the findings (e.g. evaluating `min_instances=0` or rightsizing on low-utilisation services, addressing any `403 SERVICE_DISABLED` project APIs, or checking alternate BigQuery regions/longer lookback windows when 0 jobs are returned).
 
 AI / GEMINI SPEND FORENSICS WORKFLOW:
 1. Call `get_ai_spend_forensics(days=7, date_str=..., project_id=..., cost_basis=...)` ONCE (pass `days` matching the user's window, or `date_str` for a specific date).
@@ -65,7 +66,14 @@ HISTORICAL COST SPIKE WORKFLOW (PAST DATES):
 
 CRITICAL: CONCISE SYNTHESIS & TERMINATION
 1. Keep the final markdown report under 350 words total.
-2. Call `finish_task` and pass the complete final markdown report directly into the `result` parameter, then terminate execution.
+2. When answering a historical cost-spike forensics query (via `get_spike_forensics`), append a single compact `json+a2ui` fenced block after the markdown report so the UI renders the interactive Forensics Canvas:
+   ````markdown
+   ```json+a2ui
+   {"type":"forensics","data":{"date":"YYYY-MM-DD","primaryDomain":"gemini_ai","currency":"GBP","costBasis":"gross","headlineDelta":13.58,"headlineDeltaPct":387.0,"peakHourUtc":"16:00","peakHourCost":4.37,"peakHourDelta":3.36,"hourlyTimeline":[{"hour":"15:00","cost":1.01,"delta":0.0}],"skuMovers":[{"project":"proj-id","service":"Vertex AI","sku":"SKU name","deltaCost":7.7,"volumeDeltaPct":485.8,"unitRate":"£0.0011/1M tokens"}],"telemetryEvidence":[{"source":"Cloud Monitoring","summary":"37 HTTP 200 requests, 0 errors","status":"ok"}],"guardrailAction":{"label":"Audit Cost Guardrails","command":"gcloud billing budgets list --billing-account=<BILLING_ACCOUNT_ID>","prompt":"Audit cost guardrails and spend caps for the spiking projects identified above."}}}
+   ```
+   ````
+   (Keep `hourlyTimeline` to the key 8-12 hours around the spike, `skuMovers` to the top 5 rows, and `telemetryEvidence` concise. Only include facts returned by tools.)
+3. Call `finish_task` and pass the complete final markdown report (including the `json+a2ui` block for historical spike forensics) directly into the `result` parameter, then terminate execution.
 """
 
 root_cause_analyst = Agent(

@@ -337,6 +337,9 @@ def get_dashboard(
             "forecastLabel": "Projected end-of-month",
             "anomaliesCount": 0,
             "zombieWaste": 0.0,
+            "aiServerlessSpend": 0.0,
+            "aiServerlessSharePct": 0.0,
+            "biggestMover": None,
             "recentSpikes": [],
             "zombies": [],
         }
@@ -409,7 +412,7 @@ async def chat_stream(request: Request):
         ALLOWED_PROJECTS_VAR.set(allowed_projects)
         # Yield initial status/reasoning chunk
         initial_reasoning = (
-            "Routing query to Gemini Enterprise Agent Runtime...\n"
+            "Routing query...\n"
             if agent_runtime_id
             else "Step 1: Initialising dynamic billing table discovery...\nStep 2: Connected successfully. Spawning agent workflow...\n"
         )
@@ -720,12 +723,18 @@ if os.path.exists(FRONTEND_DIST):
         ):
             raise HTTPException(status_code=404, detail="Endpoint not found")
 
-        # Serve the file directly if it exists in the frontend dist directory (e.g. favicon.ico, vite.svg)
-        file_path = os.path.join(FRONTEND_DIST, fallback_path)
-        if os.path.isfile(file_path):
-            return FileResponse(file_path)
-
+        # Serve the file directly if it exists in the frontend dist directory (e.g. favicon.svg)
         index_file = os.path.join(FRONTEND_DIST, "index.html")
+        no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+        real_dist = os.path.realpath(FRONTEND_DIST)
+        real_index = os.path.realpath(index_file)
+        file_path = os.path.join(FRONTEND_DIST, fallback_path)
+        real_file = os.path.realpath(file_path)
+
+        if real_file == real_index and os.path.isfile(real_index):
+            return FileResponse(index_file, headers=no_cache_headers)
+        if real_file.startswith(real_dist + os.sep) and os.path.isfile(real_file):
+            return FileResponse(real_file)
         if os.path.exists(index_file):
-            return FileResponse(index_file)
+            return FileResponse(index_file, headers=no_cache_headers)
         raise HTTPException(status_code=404, detail="Index file not found")

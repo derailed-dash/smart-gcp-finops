@@ -72,7 +72,7 @@ CRITICAL SELECTIVE ROUTING AND A2UI PRESERVATION RULES:
    "comprehensive review", "complete environment analysis", or asks a multi-faceted question that spans multiple domains.
    Keep simple queries fast and single-scoped!
 3. CRITICAL A2UI PAYLOAD PRESERVATION:
-   When a subagent (such as BillingExplorer or InfrastructureAuditor) returns a response containing structured ```json+a2ui ... ``` code blocks, you MUST preserve and re-emit those exact ```json+a2ui ... ``` code blocks unchanged in your final output so the React frontend can render dynamic A2UI dashboard components!
+   When a subagent (such as BillingExplorer, InfrastructureAuditor, or RootCauseAnalyst) returns a response containing structured ```json+a2ui ... ``` code blocks, you MUST preserve and re-emit those exact ```json+a2ui ... ``` code blocks unchanged in your final output so the React frontend can render dynamic A2UI dashboard components!
 
 RESPONSE SYNTHESIS & HELPFULNESS GUIDELINES:
 1. Executive Summary First: Always lead with a crisp 1-2 sentence summary directly answering the user's prompt

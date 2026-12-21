@@ -85,6 +85,22 @@ def count_statistical_anomalies(daily_totals: Sequence[float]) -> int:
     return sum(1 for total in daily_totals if total > threshold)
 
 
+def _is_ai_or_serverless_service(service_name: str) -> bool:
+    """Returns True when a GCP billing service belongs to AI/Gemini or Serverless."""
+    lowered = (service_name or "").strip().lower()
+    return any(
+        token in lowered
+        for token in (
+            "vertex",
+            "gemini",
+            "generative",
+            "cloud run",
+            "cloud functions",
+            "run functions",
+        )
+    )
+
+
 def get_actual_dashboard_metrics(
     allowed_projects: set[str] | None = None,
     client_day: int | None = None,
@@ -115,6 +131,9 @@ def get_actual_dashboard_metrics(
         "forecastLabel": "Projected end-of-month",
         "anomaliesCount": 0,
         "zombieWaste": 0.0,
+        "aiServerlessSpend": 0.0,
+        "aiServerlessSharePct": 0.0,
+        "biggestMover": None,
         "recentSpikes": [],
         "zombies": [],
         "explorer": [],
@@ -282,6 +301,8 @@ def get_actual_dashboard_metrics(
         recent_spikes = []
         top_services = []
         anomalies_count = 0
+        daily_map: dict[str, dict[str, float]] = {}
+        sorted_dates: list[str] = []
 
         try:
             daily_results = future_daily.result()
@@ -295,7 +316,6 @@ def get_actual_dashboard_metrics(
             sorted_services = sorted(service_totals.items(), key=lambda x: x[1], reverse=True)
             top_n_services = [name for name, total in sorted_services[:3] if total > 0]
 
-            daily_map: dict[str, dict[str, float]] = {}
             for row in daily_results:
                 sort_key = (
                     row.usage_date.strftime("%Y-%m-%d")
@@ -348,6 +368,7 @@ def get_actual_dashboard_metrics(
 
         # 5. Process Cost Explorer Breakdown
         explorer = []
+        service_mom_totals: dict[str, list[float]] = {}
         try:
             explorer_results = future_explorer.result()
 
@@ -368,10 +389,14 @@ def get_actual_dashboard_metrics(
 
             for (proj_id, service_desc), months_costs in explorer_data_map.items():
                 mtd_cost = months_costs.get(current_year_month, 0.0)
+                prev_cost = months_costs.get(prev_year_month, 0.0)
+                if mtd_cost > 0 or prev_cost > 0:
+                    totals = service_mom_totals.setdefault(service_desc, [0.0, 0.0])
+                    totals[0] += mtd_cost
+                    totals[1] += prev_cost
                 if mtd_cost <= 0:
                     continue
 
-                prev_cost = months_costs.get(prev_year_month, 0.0)
                 change = 0.0
                 if prev_cost > 0:
                     change = round(((mtd_cost - prev_cost) / prev_cost) * 100, 1)
@@ -390,6 +415,64 @@ def get_actual_dashboard_metrics(
         except Exception as e:
             logger.error(f"Error querying explorer data: {e}")
 
+    # 6. Compute AI & Serverless Share and Biggest Mover (DoD with MoM fallback)
+    total_explorer_spend = sum(float(row["cost"]) for row in explorer)
+    ai_serverless_spend = sum(
+        float(row["cost"]) for row in explorer if _is_ai_or_serverless_service(str(row["service"]))
+    )
+    ai_serverless_share_pct = (
+        round((ai_serverless_spend / total_explorer_spend) * 100.0, 1)
+        if total_explorer_spend > 0
+        else 0.0
+    )
+
+    biggest_mover: dict[str, Any] | None = None
+    if len(sorted_dates) >= 2:
+        latest_date = sorted_dates[-1]
+        prev_date = sorted_dates[-2]
+        latest_day = daily_map.get(latest_date, {})
+        prev_day = daily_map.get(prev_date, {})
+        all_day_services = set(latest_day.keys()) | set(prev_day.keys())
+        best_tuple: tuple[float, int, str, float, float] | None = None
+        for srv in all_day_services:
+            curr_val = float(latest_day.get(srv, 0.0))
+            prev_val = float(prev_day.get(srv, 0.0))
+            delta = curr_val - prev_val
+            if abs(delta) < 0.01:
+                continue
+            rank = (abs(delta), 1 if delta > 0 else 0, srv, delta, prev_val)
+            if best_tuple is None or rank > best_tuple:
+                best_tuple = rank
+        if best_tuple is not None:
+            _, _, srv, delta, prev_val = best_tuple
+            biggest_mover = {
+                "service": srv,
+                "delta": round(delta, 2),
+                "deltaPct": round((delta / prev_val) * 100.0, 1) if prev_val > 0 else None,
+                "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
+                "window": "DoD",
+                "date": latest_date,
+            }
+    elif service_mom_totals:
+        best_mom: tuple[float, int, str, float, float] | None = None
+        for srv, (curr_sum, prev_sum) in service_mom_totals.items():
+            delta = curr_sum - prev_sum
+            if abs(delta) < 0.01:
+                continue
+            rank = (abs(delta), 1 if delta > 0 else 0, srv, delta, prev_sum)
+            if best_mom is None or rank > best_mom:
+                best_mom = rank
+        if best_mom is not None:
+            _, _, srv, delta, prev_sum = best_mom
+            biggest_mover = {
+                "service": srv,
+                "delta": round(delta, 2),
+                "deltaPct": round((delta / prev_sum) * 100.0, 1) if prev_sum > 0 else None,
+                "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
+                "window": "MoM",
+                "date": current_year_month,
+            }
+
     # Construct complete payload
     payload = {
         "currency": currency,
@@ -403,6 +486,9 @@ def get_actual_dashboard_metrics(
         "forecastLabel": "Projected end-of-month",
         "anomaliesCount": anomalies_count,
         "zombieWaste": zombie_waste,
+        "aiServerlessSpend": round(ai_serverless_spend, 2),
+        "aiServerlessSharePct": ai_serverless_share_pct,
+        "biggestMover": biggest_mover,
         "recentSpikes": recent_spikes,
         "topServices": top_services,
         "zombies": zombies,

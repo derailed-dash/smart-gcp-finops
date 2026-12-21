@@ -25,7 +25,7 @@ def _make_tool_context(allowed_projects=None, state=None):
 def test_audit_cost_guardrails_checks_budgets_run_bq_and_api_keys():
     build_calls: list[tuple[str, str]] = []
 
-    def fake_build(service_name, version, credentials=None, cache_discovery=False):
+    def fake_build(service_name, version, credentials=None, http=None, cache_discovery=False):
         build_calls.append((service_name, version))
         api = MagicMock()
 
@@ -228,7 +228,7 @@ def test_audit_cost_guardrails_fail_closed_scoping_and_cache():
     assert "error" in res_bad
 
     # Graceful 403 / API disabled handling + cache hit
-    def failing_build(service_name, version, credentials=None, cache_discovery=False):
+    def failing_build(service_name, version, credentials=None, http=None, cache_discovery=False):
         raise RuntimeError(f"403 Permission denied for {service_name}")
 
     ctx = _make_tool_context(allowed_projects=["proj-a"])
@@ -386,7 +386,7 @@ def test_batch5_review_regressions():
     # 1. Failed projectNumber lookup must NOT emit false-positive HIGH uncovered-budget finding
     # 2. Missing/invalid thresholdPercent must NOT be coerced to 0.0 (must flag missing early warning)
     # 3. Service Usage pagination + overrideValue="-1" must NOT count as a custom cap
-    def fake_build(service_name, version, credentials=None, cache_discovery=False):
+    def fake_build(service_name, version, credentials=None, http=None, cache_discovery=False):
         api = MagicMock()
         if service_name == "billingbudgets":
             req = MagicMock()
@@ -597,7 +597,9 @@ def test_batch5_review_regressions():
 
     # 8. Service-scoped budget (empty projects, non-empty services) must NOT count as account-wide
     #    and consumerOverride with overrideValue=None must NOT count as a custom cap.
-    def fake_build_scoped(service_name, version, credentials=None, cache_discovery=False):
+    def fake_build_scoped(
+        service_name, version, credentials=None, http=None, cache_discovery=False
+    ):
         api = MagicMock()
         if service_name == "billingbudgets":
             req = MagicMock()
