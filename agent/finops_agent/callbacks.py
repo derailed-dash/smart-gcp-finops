@@ -61,6 +61,16 @@ def _resolve_agent_cache_ttl(query: str) -> int:
     )
 
 
+def _find_last_content_event(events: list[Any]) -> Any | None:
+    """Returns the latest event carrying parts or function responses, skipping state-delta events."""
+    for ev in reversed(events):
+        ev_content = getattr(ev, "content", None)
+        ev_parts = getattr(ev_content, "parts", None) if ev_content is not None else None
+        if ev_parts or _has_function_responses(ev):
+            return ev
+    return None
+
+
 def _extract_raw_inbound_user_query(ctx: CallbackContext) -> str:
     """Returns the raw active inbound user query text, skipping trailing state-delta events.
 
@@ -73,13 +83,7 @@ def _extract_raw_inbound_user_query(ctx: CallbackContext) -> str:
         if (ctx.session and hasattr(ctx.session, "events") and ctx.session.events)
         else []
     )
-    last_content_ev = None
-    for ev in reversed(events):
-        ev_content = getattr(ev, "content", None)
-        ev_parts = getattr(ev_content, "parts", None) if ev_content is not None else None
-        if ev_parts or _has_function_responses(ev):
-            last_content_ev = ev
-            break
+    last_content_ev = _find_last_content_event(events)
 
     if last_content_ev is not None:
         if (
@@ -556,9 +560,8 @@ async def before_model_bypass(
     # 5. Coordinator bypass: check if subagent response(s) are consolidated or directly in history
     if ctx.agent_name == "root_agent":
         events = ctx.session.events if (ctx.session and ctx.session.events) else []
-        if events:
-            last_ev = events[-1]
-
+        last_ev = _find_last_content_event(events)
+        if last_ev is not None:
             # Scenario A: Collect ALL consolidated subagent parts so no json+a2ui block is dropped
             if _get_event_role(last_ev) == "user" and last_ev.content and last_ev.content.parts:
                 marker = "' returned result:\n"
@@ -730,8 +733,8 @@ async def before_agent_reset_tool_call_counter(callback_context: CallbackContext
         else []
     )
     if events:
-        last_event = events[-1]
-        if (
+        last_event = _find_last_content_event(events)
+        if last_event is not None and (
             _get_event_role(last_event) != "user"
             or _has_function_responses(last_event)
             or _has_consolidated_subagent_result(last_event)
@@ -829,7 +832,9 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
         "root_cause_analyst",
     }
 
-    last_event = events[-1]
+    last_event = _find_last_content_event(events)
+    if last_event is None:
+        return
 
     # CASE 1: Start of a new user turn (exclude role="user" tool/subagent response events)
     if (
@@ -839,8 +844,8 @@ async def before_agent_clean_history(callback_context: CallbackContext, **kwargs
     ):
         cleaned_events = []
         for i, ev in enumerate(events):
-            # Always keep the last event (new user prompt)
-            if i == len(events) - 1:
+            # Always keep the active user prompt and any trailing state-delta event
+            if ev is last_event or i == len(events) - 1:
                 cleaned_events.append(ev)
                 continue
 
