@@ -358,6 +358,7 @@ TOOL_FRIENDLY_NAMES: dict[str, str] = {
     "investigate_service_telemetry_window": "Correlating Historical Telemetry & Logs",
     "get_precomputed_root_cause": "Analysing Cost Spike Root Cause",
     "list_zombie_resources": "Scanning for Unused Zombie Assets",
+    "get_cloud_recommendations": "Fetching Live Cloud Recommender Insights",
     "audit_cost_guardrails": "Auditing Cost Guardrails & Spend Caps",
     "get_cai_metadata_for_resources": "Retrieving Real-Time Asset Metadata",
     "get_cai_history_for_resource": "Auditing Configuration History",

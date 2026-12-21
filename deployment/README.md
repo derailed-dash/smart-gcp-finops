@@ -214,7 +214,7 @@ The agent and infrastructure are configured using variables in `deployment/terra
 
 These variables are defined in `deployment/terraform/vars/env.tfvars` and are automatically propagated to:
 
-1.  **IAM**: Granting `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the billing project, `roles/billing.viewer` on the Billing Account, Org-level `roles/cloudasset.viewer`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` (when `google_cloud_organization_id` is set), and per-project `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` on every project in `orgless_monitored_project_ids`.
+1.  **IAM**: Granting `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` on the billing project, `roles/billing.viewer` on the Billing Account, Org-level `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, and `roles/logging.viewer` (when `google_cloud_organization_id` is set), and per-project `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, and `roles/logging.viewer` on every project in `orgless_monitored_project_ids`.
 2.  **Environment Variables**: Injected into the Cloud Run container as `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_REGION`, `GOOGLE_CLOUD_BILLING_PROJECT`, `BILLING_EXPORT_DATASET`, `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_CLOUD_LOCATION`, `MODEL`, `FAST_MODEL`, and optionally `GOOGLE_CLOUD_ORGANIZATION`.
 3.  **GitHub Actions**: Set as repository variables (`vars.GOOGLE_CLOUD_BILLING_ACCOUNT`, `vars.GOOGLE_CLOUD_BILLING_LOCATION`, etc.) via the GitHub Terraform provider in `github.tf`. These are injected into the CI/CD test environments and passed to `gcloud run deploy --update-env-vars`.
 
@@ -226,9 +226,9 @@ This table is the single source of truth for IAM permissions across identities a
 | :--- | :--- | :--- | :--- | :--- |
 | **App SA** (`smart-gcp-finops-app@finops-admin-{dev,prd}.iam.gserviceaccount.com`) | Billing Account | `roles/billing.viewer` | Terraform (`iam.tf`) | Lists projects linked to `billing_account_id`. |
 | **App SA** | Billing Export Project (`google_cloud_billing_project`) | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` | Terraform (`iam.tf`) | Reads BigQuery billing export tables and executes queries billed to the central project. |
-| **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes Cloud Assist / Recommender MCP tools. |
-| **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`) and live `optimize_costs` rightsizing insights across all org projects. (`roles/cloudaicompanion.user` grants `geminicloudassist.agents.invoke`; `mcp.tools.call` is provided by `roles/geminicloudassist.user` on the deploy/quota projects via `x-goog-user-project`.) |
-| **App SA** | Standalone / Orgless Projects (`orgless_monitored_project_ids`) | `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` | Terraform (`iam.tf`) once listed in `orgless_monitored_project_ids`; otherwise manual `gcloud` | `roles/cloudasset.viewer` lets `project_discovery.py` inspect IAM policies; **`roles/browser` is mandatory** so `projects.list(filter="lifecycleState:ACTIVE")` confirms the project is active (without it, orgless projects are discovered and then silently pruned back out). `roles/recommender.viewer` and `roles/cloudaicompanion.user` enable live `optimize_costs` insights. |
+| **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/mcp.toolUser`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes GA Cloud Recommender v1 / Cloud Assist MCP tools. |
+| **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, `roles/logging.viewer` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`), live GA Cloud Recommender v1 insights, Cloud Monitoring `serviceruntime`/Cloud Run probes, and Cloud Audit Log forensics. *(In multi-team enterprise deployments, narrow Org-level `roles/logging.viewer` to Prod or scoped Log Views via `roles/logging.viewAccessor`.)* |
+| **App SA** | Standalone / Orgless Projects (`orgless_monitored_project_ids`) | `roles/cloudasset.viewer`, `roles/browser`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, `roles/logging.viewer` | Terraform (`iam.tf`) once listed in `orgless_monitored_project_ids`; otherwise manual `gcloud` | `roles/cloudasset.viewer` lets `project_discovery.py` inspect IAM policies; **`roles/browser` is mandatory** so `projects.list(filter="lifecycleState:ACTIVE")` confirms the project is active (without it, orgless projects are discovered and then silently pruned back out). The remaining roles enable GA Cloud Recommender v1, Cloud Monitoring/Audit Log forensics, and Cloud Assist MCP calls. |
 | **Local Developer User** (ADC / `LOCAL_DEVELOPER_EMAIL`) | Billing Export Project, Deploy/Quota Projects, Org, and any standalone/orgless projects | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` (billing project); `roles/geminicloudassist.user` (deploy/quota projects for `mcp.tools.call`); `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user` (org & projects); plus `roles/browser` (orgless projects) | Manual (`gcloud` script below) | Required to run `make playground` / `make local-backend`, invoke Cloud Assist MCP, and pass user-level IAM scoping checks. |
 | **CI/CD Runner SA** (`smart-gcp-finops-cb@finops-admin-prd.iam.gserviceaccount.com`) | CI/CD & Deploy Projects | `var.cicd_roles` on CI/CD project; `var.cicd_sa_deployment_required_roles` on Staging/Prod | Terraform (`iam.tf` + `variables.tf`) | Builds images, pushes to Artifact Registry, and deploys Agent Runtime and Cloud Run via GitHub OIDC/WIF. |
 
@@ -291,7 +291,7 @@ The application uses a **Discovery-Based Architecture** to map the infrastructur
 ### 1. Organization Scope (Recommended for Enterprise)
 
 If `google_cloud_organization_id` is provided in your `env.tfvars`:
-- **IAM**: Terraform grants `roles/cloudasset.viewer`, `roles/recommender.viewer`, and `roles/cloudaicompanion.user` to both Prod and Staging app service accounts at the **Organization level**.
+- **IAM**: Terraform grants `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, and `roles/logging.viewer` to both Prod and Staging app service accounts at the **Organization level**. *(In multi-team enterprise deployments, narrow Org-level `roles/logging.viewer` to Prod or scoped Log Views.)*
 - **Requirement**: The identity running `terraform apply` **must** have `roles/resourcemanager.organizationAdmin` (or equivalent) to modify Organization-level IAM policies.
 - **Search**: The agent performs efficient global Asset Inventory searches across all projects **inside** the organisation.
 
@@ -299,7 +299,7 @@ If `google_cloud_organization_id` is provided in your `env.tfvars`:
 
 Even when you **do** have an Organisation, any standalone projects linked to your billing account that sit **outside** the org are NOT covered by Org-level IAM. (The same applies if `google_cloud_organization_id` is `""`.)
 - **Discovery**: The agent discovers billing-linked projects via the Cloud Billing API (`roles/billing.viewer`).
-- **Required Roles**: Each standalone/orgless project needs **both** `roles/cloudasset.viewer` (IAM policy inspection) and `roles/browser` (active-project confirmation via `projects.list(filter="lifecycleState:ACTIVE")`), plus `roles/recommender.viewer` and `roles/cloudaicompanion.user` for live `optimize_costs` insights.
+- **Required Roles**: Each standalone/orgless project needs **both** `roles/cloudasset.viewer` (IAM policy inspection) and `roles/browser` (active-project confirmation via `projects.list(filter="lifecycleState:ACTIVE")`), plus `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/mcp.toolUser`, `roles/monitoring.viewer`, and `roles/logging.viewer` for live GA Recommender insights, Cloud Monitoring/Audit Log forensics, and Cloud Assist MCP calls.
 - **Option A — Recommended (IaC)**: Add the project IDs to `orgless_monitored_project_ids` in `deployment/terraform/vars/env.tfvars` (and `.enc`), then run `make tf-plan && make tf-apply`.
 - **Option B — Manual (`gcloud`)**: Run the [Consolidated IAM Setup Script](#1-consolidated-iam-setup-script) below. (Make sure your active `gcloud` account has `roles/resourcemanager.projectIamAdmin` or `roles/owner` on those standalone projects.)
 
@@ -457,12 +457,13 @@ export ORGLESS_PROJECTS=(
 # 1. Organization-Level Permissions (covers all projects INSIDE the org)
 # ==============================================================================
 # - roles/cloudasset.viewer: Discover resources and verify user IAM access.
-# - roles/recommender.viewer: Query Recommender rightsizing insights.
-# - roles/cloudaicompanion.user: Invoke Cloud Assist optimize_costs insights.
+# - roles/recommender.viewer: Query GA Cloud Recommender v1 rightsizing insights.
+# - roles/cloudaicompanion.user, roles/geminicloudassist.user, roles/mcp.toolUser: Cloud Assist MCP.
+# - roles/monitoring.viewer, roles/logging.viewer: Telemetry & Audit Log forensics.
 # ==============================================================================
 for member in "${MEMBERS[@]}"; do
   echo "Binding Organization-level roles to $member..."
-  for role in roles/cloudasset.viewer roles/recommender.viewer roles/cloudaicompanion.user; do
+  for role in roles/cloudasset.viewer roles/recommender.viewer roles/cloudaicompanion.user roles/geminicloudassist.user roles/mcp.toolUser roles/monitoring.viewer roles/logging.viewer; do
     gcloud organizations add-iam-policy-binding "$ORG_ID" \
       --member="$member" \
       --role="$role" \
@@ -477,12 +478,13 @@ done
 # - roles/cloudasset.viewer: Verify user IAM access via searchAllIamPolicies.
 # - roles/browser: REQUIRED so projects.list(lifecycleState:ACTIVE) does not
 #   silently prune the orgless project back out during project discovery.
-# - roles/recommender.viewer & roles/cloudaicompanion.user: Live optimize_costs.
+# - roles/recommender.viewer, roles/monitoring.viewer, roles/logging.viewer,
+#   roles/cloudaicompanion.user, roles/geminicloudassist.user, roles/mcp.toolUser.
 # ==============================================================================
 for proj in "${ORGLESS_PROJECTS[@]}"; do
   for member in "${MEMBERS[@]}"; do
     echo "Binding standalone project-level roles to $member on $proj..."
-    for role in roles/cloudasset.viewer roles/browser roles/recommender.viewer roles/cloudaicompanion.user; do
+    for role in roles/cloudasset.viewer roles/browser roles/recommender.viewer roles/cloudaicompanion.user roles/geminicloudassist.user roles/mcp.toolUser roles/monitoring.viewer roles/logging.viewer; do
       gcloud projects add-iam-policy-binding "$proj" \
         --member="$member" \
         --role="$role" \

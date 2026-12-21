@@ -65,6 +65,9 @@ export const mapToolNameToFriendlyName = (name: string): string => {
   if (clean.includes('audit_cost_guardrails')) {
     return 'Auditing Cost Guardrails & Spend Caps';
   }
+  if (clean.includes('get_cloud_recommendations')) {
+    return 'Fetching Live Cloud Recommender Insights';
+  }
   if (clean.includes('run_cost_forecast')) {
     return 'Calculating Cost Forecast';
   }
