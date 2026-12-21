@@ -1,3 +1,10 @@
+---
+type: "Migration Log"
+title: "FinSavant — Upgrading to Gemini 4, Helium & Interactions API"
+description: "Tracks the Phase 2 upgrade to Gemini 4 Neon, Gemini Helium, ThinkingConfig, and hybrid Gemini Interactions API."
+status: "stable"
+---
+
 # Upgrading FinSavant to Newer Gemini Models & the Interactions API
 
 This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemini-3.8-flash` / `gemini-3.5-flash-lite` (classic `generateContent` API, `google-adk 2.5.0`, `google-genai 2.12.1`) to **Gemini 4 / Gemini Helium** and the **Gemini Interactions API**.

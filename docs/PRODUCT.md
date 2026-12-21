@@ -1,3 +1,10 @@
+---
+type: "Product Requirements"
+title: "FinSavant — Product Specification"
+description: "Product vision, target personas, functional requirements, and success metrics for FinSavant."
+status: "stable"
+---
+
 # Product Specification: FinSavant
 
 **FinSavant** is a serverless, agentic FinOps solution for Google Cloud Platform (GCP) designed to help organisations understand, manage, and optimise their cloud infrastructure spend.

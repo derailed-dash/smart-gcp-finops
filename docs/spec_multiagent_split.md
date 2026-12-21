@@ -1,3 +1,10 @@
+---
+type: "Technical Specification"
+title: "FinSavant — Multi-Agent Split Specification"
+description: "Technical specification for splitting the monolithic FinSavant agent into a coordinated multi-agent architecture."
+status: "stable"
+---
+
 # Technical Specification: FinSavant Multi-Agent Split
 
 This specification defines the implementation details for splitting the monolithic FinSavant ADK agent into a coordinated multi-agent system.

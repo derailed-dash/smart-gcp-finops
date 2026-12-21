@@ -399,7 +399,7 @@ Compile the dependencies and package/upload the Python agent logic (configured i
 make deploy-agent-runtime
 ```
 *   **What this does**: It compiles staging dependencies to `agent/finops_agent/requirements.txt`, packages the `app` source files, and deploys it to the regional Agent Runtime in Google Cloud.
-*   **Result**: A new Agent Runtime (`reasoningEngine`) resource instance is created on the Gemini Enterprise Agent Platform.
+*   **Result**: A new Agent Runtime (`reasoningEngine`) resource instance is created on Agent Platform.
 
 ### 3. Deploy the Cloud Run BFF and Frontend
 
@@ -408,7 +408,7 @@ Deploy the unified frontend and BFF container. This target automatically fetches
 ```bash
 make deploy-cloud-run
 ```
-*   **How it resolves the ID**: During execution, the Makefile runs a helper Python script (`scripts/get-agent-runtime-id.py`) which queries the Gemini Enterprise Agent Platform for the most recently deployed Agent Runtime matching your backend service name (`smart-gcp-finops-backend`).
+*   **How it resolves the ID**: During execution, the Makefile runs a helper Python script (`scripts/get-agent-runtime-id.py`) which queries Agent Platform for the most recently deployed Agent Runtime matching your backend service name (`smart-gcp-finops-backend`).
 *   **How it routes**: The Makefile captures this newly retrieved ID and injects it as the `AGENT_RUNTIME_ID` environment variable in the Cloud Run deployment parameters. When the container boots, the FastAPI BFF detects this variable and automatically acts as a proxy, streaming chat sessions directly to the remote Agent Runtime instead of using a local container runner.
 
 ## CI/CD Pipeline Flow

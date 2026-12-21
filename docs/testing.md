@@ -1,3 +1,10 @@
+---
+type: "Testing Guide"
+title: "FinSavant — Testing & Verification Guide"
+description: "Test strategy, static quality gates, unit/integration suites, ADK evals, and verification commands."
+status: "stable"
+---
+
 # FinSavant - Testing Guide
 
 This document defines how we verify the correctness and security of the **FinSavant** application (developed by [Dazbo](https://dazbo.co.uk)).
