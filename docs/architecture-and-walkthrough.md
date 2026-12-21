@@ -503,5 +503,5 @@ To bring rich cost trends and cost curves to Gemini Enterprise without building 
    ```
    Gemini Enterprise will automatically fetch and display this high-quality PNG inline within the chat bubble, providing clean cost visualizations without requiring frontend code changes.
 
-For details on how to verify these features — including the 3-tier verification rubric (`B1`–`B17` in [RUBRIC.md](./RUBRIC.md) via `tiered-rubric-loop`) and the FinOps ADK evaluation suite ([finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) via `make eval` and `tests/eval/eval_config.json`) — refer to the [Testing Guide](./testing.md).
+For details on how to verify these features — including the 3-tier verification rubric (`B1`–`B18` in [RUBRIC.md](./RUBRIC.md) via `tiered-rubric-loop`) and the FinOps ADK evaluation suite ([finops_scenarios.evalset.json](../tests/eval/evalsets/finops_scenarios.evalset.json) via `make eval` and `tests/eval/eval_config.json`) — refer to the [Testing Guide](./testing.md).
 

@@ -18,8 +18,7 @@ export function formatSignedCurrency(value: number, symbol: string, decimals = 2
 }
 
 export function formatUnsignedCurrency(value: number, symbol: string, decimals = 2): string {
-  const normalised = Math.abs(value) < 0.005 ? 0 : value
-  const rounded = Number(normalised.toFixed(decimals))
+  const rounded = Number(value.toFixed(decimals))
   const sign = rounded < 0 ? '-' : ''
   const formatted = Math.abs(rounded).toLocaleString(undefined, {
     minimumFractionDigits: 0,

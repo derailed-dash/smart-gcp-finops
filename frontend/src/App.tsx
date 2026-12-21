@@ -1559,41 +1559,47 @@ export default function App() {
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>{dashboardRenderData.forecastLabel || 'Projected end-of-month'}</div>
                   </div>
 
-                  <div 
-                    className="kpi-card anomaly" 
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Analyse active cost anomalies"
-                    style={{ borderColor: 'rgba(239, 68, 68, 0.2)' }}
-                    onClick={() => {
-                      if (!isStreaming) {
-                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
-                      }
-                    }}
-                    onKeyDown={e => {
-                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
-                        e.preventDefault();
-                        handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
-                      }
-                    }}
-                    title="Click to have Copilot analyze active anomalies"
-                  >
-                    <div className="kpi-label" style={{ color: Number(dashboardRenderData.anomaliesCount ?? 0) > 0 ? 'var(--color-error)' : 'var(--color-primary)' }}>Active Anomalies</div>
-                    <div className={`kpi-value ${Number(dashboardRenderData.anomaliesCount ?? 0) > 0 ? 'text-glow-red' : 'text-glow-emerald'}`}>{Number(dashboardRenderData.anomaliesCount ?? 0)}</div>
-                    <div className="kpi-trend" style={{ color: Number(dashboardRenderData.anomaliesCount ?? 0) > 0 ? 'var(--color-error)' : 'var(--color-primary)' }}>
-                      {Number(dashboardRenderData.anomaliesCount ?? 0) > 0 ? (
-                        <>
-                          <TrendingUp size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
-                          Requires Review
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
-                          All Clear
-                        </>
-                      )}
-                    </div>
-                  </div>
+                  {(() => {
+                    const anomaliesCount = Number(dashboardRenderData.anomaliesCount ?? 0);
+                    const hasAnomalies = anomaliesCount > 0;
+                    return (
+                      <div
+                        className={hasAnomalies ? 'kpi-card anomaly' : 'kpi-card'}
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Analyse active cost anomalies"
+                        style={hasAnomalies ? { borderColor: 'rgba(239, 68, 68, 0.2)' } : undefined}
+                        onClick={() => {
+                          if (!isStreaming) {
+                            handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                          }
+                        }}
+                        onKeyDown={e => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                            e.preventDefault();
+                            handleSendMessage("Identify and analyze the recent cost anomalies and explain what caused them.");
+                          }
+                        }}
+                        title="Click to have Copilot analyze active anomalies"
+                      >
+                        <div className="kpi-label" style={{ color: hasAnomalies ? 'var(--color-error)' : 'var(--color-primary)' }}>Active Anomalies</div>
+                        <div className={`kpi-value ${hasAnomalies ? 'text-glow-red' : 'text-glow-emerald'}`}>{anomaliesCount}</div>
+                        <div className="kpi-trend" style={{ color: hasAnomalies ? 'var(--color-error)' : 'var(--color-primary)' }}>
+                          {hasAnomalies ? (
+                            <>
+                              <TrendingUp size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
+                              Requires Review
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 size={14} style={{ marginRight: '4px', verticalAlign: 'middle', display: 'inline' }} />
+                              All Clear
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div 
                     className="kpi-card"
