@@ -323,24 +323,30 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
     month_row.currency = "GBP"
 
     d1_ai = MagicMock(
-        usage_date=(now_utc - timedelta(days=1)).date(),
+        usage_date=(now_utc - timedelta(days=2)).date(),
         service_description="Vertex AI",
         daily_cost=3.5,
     )
     d1_run = MagicMock(
-        usage_date=(now_utc - timedelta(days=1)).date(),
+        usage_date=(now_utc - timedelta(days=2)).date(),
         service_description="Cloud Run",
         daily_cost=1.5,
     )
     d2_ai = MagicMock(
-        usage_date=now_utc.date(),
+        usage_date=(now_utc - timedelta(days=1)).date(),
         service_description="Vertex AI",
         daily_cost=17.0,
     )
     d2_run = MagicMock(
-        usage_date=now_utc.date(),
+        usage_date=(now_utc - timedelta(days=1)).date(),
         service_description="Cloud Run",
         daily_cost=2.0,
+    )
+    # Partial UTC today row should be excluded from DoD Biggest Mover calculation
+    d_today_partial = MagicMock(
+        usage_date=now_utc.date(),
+        service_description="Vertex AI",
+        daily_cost=0.5,
     )
 
     exp_ai = MagicMock(
@@ -367,7 +373,7 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
         if "FORMAT_TIMESTAMP" in sql and "project.id" not in sql:
             mock_job.result.return_value = [month_row]
         elif "DATE(usage_start_time)" in sql:
-            mock_job.result.return_value = [d1_ai, d1_run, d2_ai, d2_run]
+            mock_job.result.return_value = [d1_ai, d1_run, d2_ai, d2_run, d_today_partial]
         elif "project.id as project_id" in sql:
             mock_job.result.return_value = [exp_ai, exp_run, exp_bq]
         elif "MAX(usage_start_time)" in sql:

@@ -82,6 +82,7 @@ export default function App() {
   const [costBasis, setCostBasis] = useState<'gross' | 'net'>('gross')
   const [isRefreshingBasis, setIsRefreshingBasis] = useState(false)
   const hasLoadedDashboardRef = useRef(false)
+  const skipNextBasisFetchRef = useRef(false)
   const [dashboardData, setDashboardData] = useState<any>({
     currency: 'GBP',
     costBasis: 'gross',
@@ -210,10 +211,22 @@ export default function App() {
 
   // Fetch actual dashboard metrics from the backend on startup and when cost basis toggles
   useEffect(() => {
+    if (skipNextBasisFetchRef.current) {
+      skipNextBasisFetchRef.current = false
+      return
+    }
     const controller = new AbortController()
     const fetchDashboardData = async () => {
       if (hasLoadedDashboardRef.current) {
         setIsRefreshingBasis(true)
+      }
+      const revertBasis = () => {
+        const previousBasis: 'gross' | 'net' =
+          dashboardData?.costBasis === 'net' ? 'net' : 'gross'
+        if (previousBasis !== costBasis) {
+          skipNextBasisFetchRef.current = true
+          setCostBasis(previousBasis)
+        }
       }
       try {
         const today = new Date()
@@ -231,13 +244,13 @@ export default function App() {
           )
         } else if (hasLoadedDashboardRef.current) {
           console.error('Failed to fetch dashboard data for basis:', costBasis, response.status)
-          setCostBasis(dashboardData?.costBasis === 'net' ? 'net' : 'gross')
+          revertBasis()
         }
       } catch (err: any) {
         if (err?.name !== 'AbortError') {
           console.error('Failed to fetch actual dashboard data:', err)
           if (hasLoadedDashboardRef.current) {
-            setCostBasis(dashboardData?.costBasis === 'net' ? 'net' : 'gross')
+            revertBasis()
           }
         }
       } finally {
@@ -1949,34 +1962,35 @@ export default function App() {
                     <tbody>
                       {getSortedData(explorerData).map((row, idx) => {
                         const projectScopeText = row.project ? `in project ${row.project}` : 'across scoped projects'
+                        const triggerInvestigate = () => {
+                          if (!isStreaming) {
+                            handleSendMessage(
+                              `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
+                            )
+                          }
+                        }
                         return (
                         <tr
                           key={idx}
                           className="clickable-row"
-                          role="button"
-                          tabIndex={0}
-                          aria-label={`Investigate ${row.service} spend ${projectScopeText}`}
                           title="Click to investigate this project & service"
-                          onClick={() => {
-                            if (!isStreaming) {
-                              handleSendMessage(
-                                `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
-                              )
-                            }
-                          }}
-                          onKeyDown={e => {
-                            if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
-                              e.preventDefault()
-                              handleSendMessage(
-                                `Investigate ${row.service} spend ${projectScopeText} (${displayedBasis} basis): break down top SKUs, hourly trend, and matching telemetry.`
-                              )
-                            }
-                          }}
+                          onClick={triggerInvestigate}
                         >
                           {showProjectColumn && <td style={{ fontFamily: 'var(--font-mono)', color: '#FFFFFF' }}>{row.project}</td>}
                           <td>
-                            <span>{row.service}</span>
-                            <span className="row-investigate-hint">Investigate →</span>
+                            <button
+                              type="button"
+                              className="explorer-service-btn"
+                              disabled={isStreaming}
+                              aria-label={`Investigate ${row.service} spend ${projectScopeText}`}
+                              onClick={e => {
+                                e.stopPropagation()
+                                triggerInvestigate()
+                              }}
+                            >
+                              <span>{row.service}</span>
+                              <span className="row-investigate-hint">Investigate →</span>
+                            </button>
                           </td>
                           <td style={{ fontFamily: 'var(--font-mono)', textAlign: 'right', fontWeight: '600' }} className="text-glow-teal">
                             {currencySymbol}{Number(row.cost ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

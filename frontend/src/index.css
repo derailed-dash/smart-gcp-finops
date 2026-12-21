@@ -795,8 +795,30 @@ body {
   transition: opacity 0.15s ease;
 }
 
+.explorer-service-btn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.explorer-service-btn:disabled {
+  cursor: default;
+}
+
+.explorer-service-btn:focus-visible {
+  outline: 1px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 .cyber-table tbody tr.clickable-row:hover .row-investigate-hint,
-.cyber-table tbody tr.clickable-row:focus-visible .row-investigate-hint {
+.explorer-service-btn:focus-visible .row-investigate-hint {
   opacity: 0.9;
 }
 

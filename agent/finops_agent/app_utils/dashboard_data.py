@@ -458,9 +458,11 @@ def get_actual_dashboard_metrics(
     )
 
     biggest_mover: dict[str, Any] | None = None
-    if len(sorted_dates) >= 2:
-        latest_date = sorted_dates[-1]
-        prev_date = sorted_dates[-2]
+    today_utc_str = now.strftime("%Y-%m-%d")
+    complete_dates = [d for d in sorted_dates if d < today_utc_str]
+    if len(complete_dates) >= 2:
+        latest_date = complete_dates[-1]
+        prev_date = complete_dates[-2]
         is_adjacent_day = False
         try:
             latest_dt = datetime.strptime(latest_date, "%Y-%m-%d").date()
