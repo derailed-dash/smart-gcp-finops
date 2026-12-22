@@ -387,6 +387,41 @@
           }
         }
       ]
+    },
+    {
+      "eval_id": "budget_status_and_alerts",
+      "conversation": [
+        {
+          "user_content": {
+            "parts": [
+              {
+                "text": "What budget alerts have triggered recently?"
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "finops_eval_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "rubrics": [
+        {
+          "rubric_id": "budget_alerts_routes_to_billing_explorer",
+          "type": "TOOL_USE_QUALITY",
+          "rubric_content": {
+            "text_property": "The agent delegates the live budget status and alert query exclusively to billing_explorer, invoking get_budget_status_and_alerts (no fan-out to infrastructure_auditor, cloud_advisor, root_cause_analyst, or knowledge_assistant)."
+          }
+        },
+        {
+          "rubric_id": "budget_alerts_discloses_history_and_scope",
+          "type": "FINAL_RESPONSE_QUALITY",
+          "rubric_content": {
+            "text_property": "The final response reports live budget statuses (BREACHED/AT_RISK/OK), actual MTD spend vs budget amount, relevant scope notes (service filters, credit treatment, or partial project scope), and explicitly discloses that Cloud Billing Budgets API v1 does not expose historical trigger timestamps, without fabricating explorer/dashboard json+a2ui blocks."
+          }
+        }
+      ]
     }
   ]
 }

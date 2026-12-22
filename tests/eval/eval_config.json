@@ -31,7 +31,7 @@
         {
           "rubric_id": "finops_grounding_and_actionability",
           "rubric_content": {
-            "text_property": "Claims and figures in the response are consistent with the tool outputs or official documentation, disclose limitations (such as billing export latency or permission errors) where applicable, and offer actionable FinOps insight."
+            "text_property": "Claims and figures in the response are consistent with the tool outputs, official documentation, or runtime scope metadata supplied to the agent, disclose limitations (such as billing export latency or permission errors) where applicable, and offer actionable FinOps insight."
           }
         },
         {
