@@ -480,8 +480,9 @@ The agent evaluates the incoming prompt and routes it into one of four mutually 
 - **Package Management**: `uv` for backend, `npm`/`pnpm` for frontend.
 - **Observability & Tracing**:
   - **Standard ADK Telemetry**: Programmatically configured via OpenTelemetry using `google.adk.telemetry` wrappers. Spans trace the full agent execution flow (spawning LLM calls and tool execution hierarchies).
-  - **Local Agent Tracing**: Locally running agents support full tracing export. Developers can set `OTEL_TO_CLOUD=true` in their local environment variables (along with standard Google Application Default Credentials) to route local execution traces directly to Google Cloud Trace for instant inspection.
-  - **Agent Runtime Integration**: Deploying the agent to Agent Platform enables automatic telemetry propagation. In addition to GCS/BigQuery structured logs, trace trajectories integrate seamlessly with Agent Platform observability interfaces with minimal friction.
+  - **Custom Dockerfile Flag (`--otel_to_cloud`)**: `google.adk.cli api_server` defaults `otel_to_cloud=False` and ignores `OTEL_TO_CLOUD=true` / `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` at runtime (those env vars are only inspected by `adk deploy` when generating a Dockerfile). Because [agent/Dockerfile](../agent/Dockerfile) invokes `api_server` directly — bypassing `AgentRuntimeApp.set_up()` — it **must** pass `--otel_to_cloud` explicitly so Cloud Trace spans flow into Agent Runtime's trace-based Dashboard charts (`Token usage by input/output`, model call/latency/error charts). Note that ADK's `_setup_gcp_telemetry()` currently keeps `enable_cloud_metrics=False` until upstream shutdown errors are resolved.
+  - **Local Agent Tracing**: When running `adk web` / `adk api_server` locally, pass `--otel_to_cloud` alongside standard Google Application Default Credentials to route local execution traces directly to Google Cloud Trace.
+  - **Agent Runtime Integration**: Alongside GCS/BigQuery structured logs and platform infrastructure metrics (`cpu`/`memory` allocation), trace trajectories populate Agent Platform observability dashboards once `--otel_to_cloud` is enabled.
 
 
 ## A2UI Rationale & Gemini Enterprise Portability

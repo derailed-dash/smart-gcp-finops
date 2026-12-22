@@ -286,19 +286,20 @@ Standard ADK telemetry and OpenTelemetry tracing are integrated into the applica
 
 The application logging and telemetry is configured in [logging_and_telemetry.py](../agent/finops_agent/app_utils/logging_and_telemetry.py) and initialised during backend startup (in [fast_api_app.py](../bff/fast_api_app.py) and [agent_runtime_app.py](../agent/finops_agent/agent_runtime_app.py)).
 
-1. **Standard ADK Tracing & Logging**: If `OTEL_TO_CLOUD` is set to `"true"` (or when running on Cloud Run), the app uses standard `google.adk.telemetry` APIs to configure Google Cloud Trace and Cloud Logging exporters. This is safely initialised via `maybe_set_otel_providers()`, which ensures existing global OpenTelemetry providers are not overridden.
+1. **Standard ADK Tracing & Logging**: When running via `fast_api_app.py` / `agent_runtime_app.py`, `OTEL_TO_CLOUD="true"` (or running on Cloud Run) configures Google Cloud Trace and Cloud Logging exporters via `maybe_set_otel_providers()`, ensuring existing global OpenTelemetry providers are not overridden. When running `google.adk.cli api_server` directly (as in [agent/Dockerfile](../agent/Dockerfile)), `--otel_to_cloud` **must** be passed explicitly because `api_server` defaults `otel_to_cloud=False` and ignores `OTEL_TO_CLOUD` at runtime.
 2. **GenAI SDK Instrumentation**: The `GoogleGenAiSdkInstrumentor` from `opentelemetry.instrumentation.google_genai` is loaded to instrument all Gemini model calls. This captures detailed metrics and span events for model queries.
 3. **Payload Capture & Logging Hook**:
    - If `LOGS_BUCKET_NAME` is configured and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is not `"false"`, the app configures an upload completion hook to save full prompt/response contents as JSONL files directly to the GCS bucket at `gs://{LOGS_BUCKET_NAME}/completions`.
-   - In **Dev/Staging**, payload capture is set to `"true"` to record full text prompts and responses in spans and logs.
-   - In **Production**, payload capture is set to `"NO_CONTENT"` to restrict span attributes to metadata only, protecting sensitive customer or billing information.
+   - Keep `OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental"` so Agent Runtime emits the current GenAI semantic conventions required by its trace-based charts.
+   - In **Dev/Staging** (and on Agent Runtime for prompt/response + `user.id` logging), use `"EVENT_ONLY"` — never `"true"` with `gen_ai_latest_experimental`.
+   - In **Production** (or when uploading payloads to Cloud Storage), use `"NO_CONTENT"` to restrict span attributes to metadata only, protecting sensitive customer or billing information.
 
 #### Verifying Tracing in Local Development
 
 For ease of use, all telemetry environment variables are already defined in the local [.env](../.env) file:
-*   `OTEL_TO_CLOUD="true"`: Enables OpenTelemetry trace export to Google Cloud Trace.
+*   `OTEL_TO_CLOUD="true"`: Enables OpenTelemetry trace export to Google Cloud Trace (also pass `--otel_to_cloud` when running `adk web` / `adk api_server`).
 *   `OTEL_SERVICE_NAME="smart-gcp-finops-local"`: The logical service identifier.
-*   `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="true"`: Captures full prompt-response text.
+*   `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="EVENT_ONLY"`: Captures prompt-response events without attaching raw content as span attributes (valid enum values: `NO_CONTENT`, `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT`).
 
 To run and verify local tracing:
 

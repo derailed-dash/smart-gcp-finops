@@ -45,7 +45,7 @@ resource "google_cloud_run_v2_service" "app" {
 
       env {
         name  = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
-        value = lookup(local.env_map, "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", each.key == "prod" ? "NO_CONTENT" : "true")
+        value = lookup(local.env_map, "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", each.key == "prod" ? "NO_CONTENT" : "EVENT_ONLY")
       }
 
       env {
