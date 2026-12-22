@@ -92,19 +92,18 @@ def test_subagents_have_correct_modes_and_interactions_config():
         assert sa.model.use_interactions_api is expected_interactions, (
             f"Subagent {name} must have use_interactions_api={expected_interactions}"
         )
-        expected_level = (
-            resolve_thinking_level(
+        if name == "root_cause_analyst":
+            expected_level = resolve_thinking_level(
                 settings.root_cause_thinking_level, default=types.ThinkingLevel.HIGH
             )
-            if name == "root_cause_analyst"
-            else resolve_thinking_level(
+        elif name in reasoning_agents:
+            expected_level = resolve_thinking_level(
                 settings.model_thinking_level, default=types.ThinkingLevel.MEDIUM
             )
-            if name in reasoning_agents
-            else resolve_thinking_level(
-                settings.fast_model_thinking_level, default=types.ThinkingLevel.LOW
+        else:
+            expected_level = resolve_thinking_level(
+                settings.fast_model_thinking_level, default=types.ThinkingLevel.MINIMAL
             )
-        )
         assert name in reasoning_agents | fast_agents
         assert sa.generate_content_config is not None
         assert sa.generate_content_config.thinking_config.thinking_level == expected_level

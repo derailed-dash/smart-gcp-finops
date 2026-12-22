@@ -93,7 +93,7 @@ For local development and container runtime, configuration is driven by variable
 | `GOOGLE_CLOUD_PROJECT` | Deployment Target | The Google Cloud project ID hosting the active app runtime (e.g., staging project during local dev). |
 | `CICD_PROJECT_ID` | CI/CD Infrastructure | The project ID hosting the CI/CD resources (Artifact Registry, WIF). |
 | `GOOGLE_CLOUD_REGION` | Infrastructure Region | The default region where Cloud Run and other regional services are deployed (e.g., `europe-west1`). |
-| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Platform | The Gemini Platform API endpoint location. Should generally be set to `global` to support `gemini-helium`, as regional endpoints like `europe-west1` do not host it. |
+| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Platform | The Gemini Platform API endpoint location in `.env` / Terraform (`var.google_cloud_location`). Should generally be set to `global` to support `gemini-helium`, as regional endpoints like `europe-west1` do not host it. On Cloud Run / Agent Runtime, Terraform and CI map this value to `GEMINI_LOCATION` while keeping runtime `GOOGLE_CLOUD_LOCATION` regional. |
 | `GOOGLE_CLOUD_BILLING_ACCOUNT` | Billing Scope | The target GCP Billing Account ID being audited (formatted as `XXXXXX-XXXXXX-XXXXXX`). |
 | `GOOGLE_CLOUD_BILLING_LOCATION` | Billing / BigQuery | The geographic location of the BigQuery billing export dataset (e.g. `europe-west4`). |
 | `GOOGLE_CLOUD_BILLING_PROJECT` | Billing Project | The ID of the project hosting the BigQuery billing export dataset (for query execution and data viewing). |
