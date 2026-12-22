@@ -104,12 +104,14 @@ This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemin
 
 A subsequent 3-way live ADK eval across all 11 scenarios in `finops_scenarios.evalset.json` consolidated all 6 agents onto **`gemini-helium`** (`global` endpoint, ~2× lower token price than `gemini-4-neon`) with empirically tuned per-agent thinking levels:
 
-| Metric (11 Scenarios) | `gemini-4-neon (MEDIUM)` + `gemini-helium (LOW)` | `gemini-helium (HIGH)` + `gemini-helium (MINIMAL)` | `gemini-helium (MEDIUM)` + `gemini-helium (MINIMAL)` |
-| :--- | :---: | :---: | :---: |
-| **Tool Use Quality** | `1.000` (11/11) | `1.000` (11/11) | `1.000` (11/11) |
-| **Final Response Quality** | `0.955` (9/11) | **`1.000` (11/11)** | `0.932` (8/11) |
-| **Avg Tokens / Scenario** | `29,693` | `45,982` *(32.7k excl. 178.7k outlier)* | **`28,615`** |
-| **Avg Duration / Scenario** | `65.8s` | `71.3s` | **`59.5s`** |
+| Metric (11 Scenarios) | `gemini-4-neon (MEDIUM)` + `gemini-helium (LOW)` | `gemini-helium (HIGH)` + `gemini-helium (MINIMAL)` | `gemini-helium (MEDIUM)` + `gemini-helium (MINIMAL)` | **Shipped Hybrid** (`MINIMAL` / `MEDIUM` / `HIGH`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Tool Use Quality** | `1.000` (11/11) | `1.000` (11/11) | `1.000` (11/11) | **`1.000` (11/11)** |
+| **Final Response Quality** | `0.955` (9/11) | **`1.000` (11/11)** | `0.932` (8/11) | `0.932` (9/11)\* |
+| **Avg Tokens / Scenario** | `29,693` | `45,982` *(32.7k excl. 178.7k outlier)* | **`28,615`** | **`29,925`** |
+| **Avg Duration / Scenario** | `65.8s` | `71.3s` | `59.5s` | **`49.5s` (-24.8%)** |
+
+*\*In the shipped hybrid verification run (`6m43s` wall), all 4 `BillingExplorer`, all 3 `RootCauseAnalyst`, `CloudAdvisor`, and `guardrails_audit` scenarios scored `1.00 / 1.00` (9/9). The two sub-1.0 scores were a transient Developer Knowledge MCP drop (`knowledge_best_practices`: `0.50`, `Connection closed`) and a grounding nit (`zombie_resource_audit`: `0.75`, citing the billing account ID from system context rather than tool output).*
 
 - **`FAST_MODEL_THINKING_LEVEL` → `MINIMAL`:** `cloud_advisor_rightsizing` and `knowledge_best_practices` both stayed `1.00 / 1.00`.
 - **`MODEL` → `gemini-helium` (`MODEL_THINKING_LEVEL=MEDIUM`):** Prevented `billing_explorer` over-exploration on `net_spend_after_credits` (`178,693 → 33,754` tokens, `109.9s → 55.5s`).

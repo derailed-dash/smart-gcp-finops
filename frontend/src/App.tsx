@@ -1009,11 +1009,16 @@ export default function App() {
     return rawProject;
   };
 
-  // Compile the live list of optimization recommendations
-  const recommendationsData = 
-    activePayload.type === 'recommendations' && Array.isArray(activePayload.data) 
-      ? activePayload.data 
-      : (dashboardData?.zombies || []);
+  // Compile the live list of optimization recommendations (handles both 'recommendations'
+  // payloads from InfrastructureAuditor and 'zombies' inside 'dashboard' payloads from BillingExplorer)
+  const recommendationsData =
+    activePayload.type === 'recommendations' && Array.isArray(activePayload.data)
+      ? activePayload.data
+      : (activePayload.type === 'dashboard' &&
+          Array.isArray(activePayload.data?.zombies) &&
+          activePayload.data.zombies.length > 0
+          ? activePayload.data.zombies
+          : (dashboardData?.zombies || []));
 
   // Compile the live list of explorer rows
   const explorerData = 
@@ -2021,9 +2026,13 @@ export default function App() {
                                 </span>
                                 <div style={{ fontWeight: '700', color: '#FFFFFF', fontSize: '14px' }}>{zName}</div>
                               </div>
-                              <div style={{ display: 'flex', gap: '16px', fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                              <div style={{ display: 'flex', gap: '16px', fontSize: '11px', color: 'var(--color-text-secondary)', flexWrap: 'wrap' }}>
                                 <div>Type: <span style={{ color: '#FFFFFF' }}>{zType}</span></div>
-                                <div>Size: <span style={{ color: '#FFFFFF' }}>{getResourceSize(zombie)}</span></div>
+                                {zombie.recommendation && !zombie.size && !zombie.additionalAttributes?.size ? (
+                                  <div>Note: <span style={{ color: '#FFFFFF' }}>{zombie.recommendation}</span></div>
+                                ) : (
+                                  <div>Size: <span style={{ color: '#FFFFFF' }}>{getResourceSize(zombie)}</span></div>
+                                )}
                                 <div>Project: <span style={{ color: 'var(--color-tertiary)', fontFamily: 'var(--font-mono)' }}>{zProj}</span></div>
                               </div>
                             </div>
