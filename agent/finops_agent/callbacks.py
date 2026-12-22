@@ -461,6 +461,23 @@ class FinOpsTelemetryPlugin(BasePlugin):
         return tool_response
 
 
+_BUDGET_STATUS_PHRASES: tuple[str, ...] = (
+    "budget alert",
+    "budget alerts",
+    "budget status",
+    "breached budget",
+    "exceeded budget",
+)
+
+_BUDGET_AUDIT_EXCLUSIONS: tuple[str, ...] = (
+    "audit",
+    "guardrail",
+    "api key",
+    "quota",
+    "setup",
+    "configure",
+)
+
 _DETERMINISTIC_INBOUND_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         (
@@ -478,11 +495,7 @@ _DETERMINISTIC_INBOUND_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
             "run a 3-month cost forecast",
             "query our bigquery billing export to show top spend drivers",
             "show my top 3 cost drivers",
-            "budget alert",
-            "budget alerts",
-            "budget status",
-            "breached budget",
-            "exceeded budget",
+            *_BUDGET_STATUS_PHRASES,
         ),
         "billing_explorer",
     ),
@@ -506,23 +519,6 @@ _MULTI_DOMAIN_AUDIT_MARKERS: tuple[str, ...] = (
     "full audit",
     "comprehensive review",
     "complete environment analysis",
-)
-
-_BUDGET_STATUS_PHRASES: tuple[str, ...] = (
-    "budget alert",
-    "budget alerts",
-    "budget status",
-    "breached budget",
-    "exceeded budget",
-)
-
-_BUDGET_AUDIT_EXCLUSIONS: tuple[str, ...] = (
-    "audit",
-    "guardrail",
-    "api key",
-    "quota",
-    "setup",
-    "configure",
 )
 
 

@@ -422,6 +422,14 @@ export default function App() {
       return tableHtml
     }
 
+    let blockquoteLines: string[] = []
+    const flushBlockquote = () => {
+      if (blockquoteLines.length === 0) return ''
+      const html = `<blockquote style="border-left: 3px solid var(--color-primary); padding: 6px 12px; margin: 8px 0; color: var(--color-text-secondary); background: rgba(0, 230, 118, 0.05); border-radius: 0 4px 4px 0;">${blockquoteLines.join('<br />')}</blockquote>`
+      blockquoteLines = []
+      return html
+    }
+
     lines.forEach((line) => {
       const trimmedLine = line.trim()
 
@@ -436,6 +444,7 @@ export default function App() {
           if (inList) { inList = false; processedLines.push('</ul>'); }
           if (inOrderedList) { inOrderedList = false; processedLines.push('</ol>'); }
           if (inTable) { inTable = false; processedLines.push(flushTable()); }
+          if (blockquoteLines.length > 0) { processedLines.push(flushBlockquote()); }
           inCodeBlock = true
         }
         return
@@ -446,13 +455,25 @@ export default function App() {
         return
       }
 
-      // Process inline backticks, bold tags, and markdown links ONLY outside of code blocks
+      // Process inline backticks, bold tags, safe <br> line breaks (outside <code>), and markdown links
       const formattedLine = line
         .replace(/`([^`]+)`/g, '<code style="font-family: var(--font-mono); background: rgba(255, 255, 255, 0.08); padding: 2px 5px; border-radius: 4px; font-size: 0.9em; color: var(--color-primary);">$1</code>')
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/(<code\b[^>]*>[\s\S]*?<\/code>)|&lt;br\s*\/?&gt;/gi, (_, codeSpan) => codeSpan ?? '<br />')
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color: var(--color-primary); text-decoration: underline; font-weight: 500;">$1</a>')
 
       const trimmed = formattedLine.trim()
+
+      // Handle Blockquotes (escaped '>' becomes '&gt;'); group consecutive lines into one callout
+      if (trimmed.startsWith('&gt; ')) {
+        if (inList) { inList = false; processedLines.push('</ul>'); }
+        if (inOrderedList) { inOrderedList = false; processedLines.push('</ol>'); }
+        if (inTable) { inTable = false; processedLines.push(flushTable()); }
+        blockquoteLines.push(trimmed.replace(/^&gt;\s+/, ''))
+        return
+      } else if (blockquoteLines.length > 0) {
+        processedLines.push(flushBlockquote())
+      }
 
       // Handle Tables
       if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
@@ -533,6 +554,9 @@ export default function App() {
     }
     if (inTable) {
       processedLines.push(flushTable())
+    }
+    if (blockquoteLines.length > 0) {
+      processedLines.push(flushBlockquote())
     }
     if (inCodeBlock) {
       const codeText = codeContent.join('\n')

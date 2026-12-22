@@ -516,8 +516,8 @@ def test_get_actual_dashboard_metrics_clamps_negative_net_forecast_and_tiny_mtd(
 
     month_row = MagicMock(
         billing_month=ym,
-        monthly_cost=56.32,
-        monthly_net_cost=-0.004,
+        monthly_cost=73.73,
+        monthly_net_cost=-0.006,
         currency="GBP",
     )
 
