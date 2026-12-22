@@ -212,7 +212,7 @@ variable "model_thinking_level" {
 variable "fast_model_thinking_level" {
   type        = string
   description = "Thinking level for the fast routing/cache model (e.g., MINIMAL, LOW, MEDIUM)"
-  default     = "LOW"
+  default     = "MINIMAL"
 
   validation {
     condition     = contains(["MINIMAL", "LOW", "MEDIUM", "HIGH"], upper(var.fast_model_thinking_level))

@@ -29,14 +29,14 @@ This document serves as the "Blueprint" for the **FinSavant** system (developed 
 | **Developer Knowledge MCP** | The remote Google Developer Knowledge MCP server (`https://developerknowledge.googleapis.com/mcp`) allows our agent to cross-reference identified infrastructure issues and cost spikes against official GCP best practices, and to provide grounding for general Google-related queries. Additionally, it is fully-managed by Google, so no MCP servers to deploy and manage ourselves. |
 | **Direct Table Binding**   | Programmatically resolve and inject the exact standard and resource-level table IDs into the agent system instructions at startup to eliminate table listing/schema exploration latency and avoid self-correction query loops. (_Potentially fragile?_) |
 | **Keep-Alive Heartbeat SSE** | Implemented a custom `/api/chat/stream` post-endpoint in FastAPI that streams agent responses via Server-Sent Events, running the agent in a dedicated background thread and writing event logs to an `asyncio.Queue` (with a `: heartbeat\n\n` comment every 15 seconds). Rationale: Prevents event loop blockages and thread pool starvation, ensuring reliable connection streaming on serverless runtimes like Cloud Run. |
-| **Context Caching** | Explicit `ContextCacheConfig` was removed during the Gemini 4 / Helium upgrade; `gemini-4-neon` and `gemini-helium` use automatic **implicit caching** only. |
+| **Context Caching** | Explicit `ContextCacheConfig` was removed during the Gemini 4 / Helium upgrade; `gemini-helium` uses automatic **implicit caching** only. |
 | **3-Layer Investigation Caching** | Combines three bounded, LRU-evicted, fail-closed caching layers that share `agent/finops_agent/app_utils/cache_utils.py` helpers (`compute_project_scope_hash`, `resolve_query_cache_ttl`, `strip_force_refresh_directive`): **Layer 1 (BFF SSE cache)** in `bff/fast_api_app.py` (128 entries, keyed on user email + `allowed_projects` hash + normalised prompt, skipped for zero-project users and errors, surfaced with a UI `Refresh` button); **Layer 2 (Agent Runtime query cache)** in `agent/finops_agent/callbacks.py` (128 entries, exact + `FAST_MODEL` semantic match, skipping semantic LLM calls for deterministic 1-click prompts and mismatched ISO dates); and **Layer 3 (Cross-session forensics caches)** in `forensics_tools.py` and `ai_forensics.py` (64 entries each, `copy.deepcopy()` isolated). Smart TTLs apply **60 min** to settled past UTC dates and **5 min** (Layers 1–2) / **2 min** (Layer 3 + live-date session blackboard) to rolling or live queries. Clicking **Refresh** propagates `force_refresh: true` → `[FORCE_REFRESH]`, bypassing reads across Layers 1–3 and overwriting the clean canonical keys. All auth and project-scoping checks run strictly **before** any cache read. |
 | **Agent Runtime Hosting** | Agent Runtime on Agent Platform for agent execution, with automatic registration/synchronisation in the central Google Cloud Console Agent Registry catalogue. |
 | **BFF Rate Limiting & Fail-Closed IAP** | Implemented `slowapi` rate limiting on the FastAPI BFF endpoints (`/api/chat/stream`, `/api/dashboard`) keyed by the authenticated IAP email, protecting against Denial of Wallet (DoW) on a single Cloud Run instance. In remote mode (`K_SERVICE` or `AGENT_RUNTIME_ID` set), missing IAP headers fail closed with HTTP `401`; remote sessions are isolated per user in `AppState.remote_sessions` and `SessionNotFoundError` retries retain `[SECURITY CONSTRAINT: ...]`. |
 | **Gemini Interactions API** | Adopted in hybrid mode (`google-adk 2.17.1`, `google-genai 2.34.0`): enabled (`use_interactions_api=True`) on `FinOpsCoordinator`, `KnowledgeAssistant` (`mode="single_turn"`), and stateless `client.interactions.create(..., store=False)` in semantic cache lookup. Temporarily `False` on the 4 `mode="task"` subagents pending upstream fix for `google/adk-python#8644` (`_get_current_turn_contents()` drops tool results inside `isolation_scope`). See [UPGRADING-GEMINI-AND-INTERACTIONS.md](UPGRADING-GEMINI-AND-INTERACTIONS.md). |
 | **ADK Global Plugins** | Register custom plugins subclassing `BasePlugin` at the global `App` level. Rationale: Avoids repeating logging, tracing, and tool error-handling callbacks in individual subagent constructors. Observability, logging, and defensive error-handling hooks automatically apply to all subagents globally. |
 | **Parallel Function Calling (PFC)** | Instructed subagents (specifically `BillingExplorer`) via prompt rules to call `execute_cached_bigquery_sql` concurrently in a single turn for independent queries. Rationale: Exploits Gemini's native Parallel Function Calling capabilities to reduce turn latency by up to 60%. |
-| **Hybrid Model Routing** | Run the root coordinator (`FinOpsCoordinator`) on `FAST_MODEL` (`gemini-helium`, `ROOT_AGENT_THINKING_LEVEL=MINIMAL`), lightweight proxy/RAG subagents (`CloudAdvisor` and `KnowledgeAssistant`) on `FAST_MODEL` (`FAST_MODEL_THINKING_LEVEL=LOW`), and reasoning-intensive subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`) on `MODEL` (`gemini-4-neon`, `MODEL_THINKING_LEVEL=MEDIUM`). Rationale: Balances orchestration speed and token cost with deep analytical accuracy. |
+| **Tiered `gemini-helium` Model & Thinking Routing** | Run all 6 agents on `gemini-helium` (global endpoint, ~2× cheaper per token than `gemini-4-neon`) with empirically tuned per-agent thinking levels: `MINIMAL` for `FinOpsCoordinator`, `CloudAdvisor`, `KnowledgeAssistant`, and semantic cache lookup; `MEDIUM` for `BillingExplorer` and `InfrastructureAuditor`; and `HIGH` for `RootCauseAnalyst` (`ROOT_CAUSE_THINKING_LEVEL=HIGH`). Rationale: 3-way ADK evals proved `MINIMAL` matches `LOW` (`1.00`), `MEDIUM` prevents `BillingExplorer` over-exploration (`net_spend_after_credits`: 178.7k → 33.8k tokens), and `HIGH` is required for forensic precision (`RootCauseAnalyst` dipped `1.00 → 0.75` on 2 of 3 forensics scenarios at `MEDIUM`). |
 | **Default Gemini Platform Inferences** | Use Gemini Platform mode (`GOOGLE_GENAI_USE_VERTEXAI=True`) with Google Cloud IAM credentials (ADC in local dev, Service Account identity in production) as the primary model inference route, avoiding raw `GEMINI_API_KEY` dependencies for enterprise security and unified billing. |
 | **2-Stage Intra-Day Discovery** | Use BQ `INFORMATION_SCHEMA.JOBS_BY_PROJECT`, intra-day billing partitions, and dynamic top 7-day spend projects (`_get_recent_top_spend_projects`) to discover active top services today (`get_today_top_services_and_usage`), write them to the session blackboard (`state['today_top_services']`), and run scoped per-project Cloud Monitoring `serviceruntime` (primary API signal) + Cloud Audit Log queries (`investigate_today_service_logs`) with explicit Data Access log disclosure. Rationale: Standard GCP Billing Export has a 3 to 12+ hour ingestion delay and Data Access audit logs are disabled by default on many GCP projects. |
 | **Usage-Based Spike Forensics & Accounting Hygiene** | Exclude `cost_type IN ('tax', 'adjustment')` from trends and anomaly detection, support Gross vs Net (`UNNEST(credits)`, direct-discount CUD compatible) on `/api/dashboard?costBasis=gross|net` and `get_precomputed_spend_analysis()`, drop CAI zombie sweeps from the hot initial dashboard load, apply a `+2 DAY` `export_time` upper buffer for late-arriving API/Gemini rows, and route historical spike investigations through `get_spike_forensics()` (SKU/unit/label/hourly deltas + 5-domain dispatch to arbitrary-window `investigate_service_telemetry_window()` or CAI only for `persistent_infra`). Rationale: Most cost spikes stem from APIs, Gemini, and serverless where `resource.name` is `NULL`. |
@@ -249,11 +249,26 @@ We selected the **Coordinator and Dispatcher** pattern as the core layout, with 
 ![FinSavant Multi-Agent Collaborative Architecture](./images/illustrated_agent_architecture.png)
 
 * **`FinOpsCoordinator` (Root)**: Acts as the conversation router, utilising `gemini-helium` (`MINIMAL`) for low routing and delegation latency with `use_interactions_api=True`. Exposes no direct tools but routes prompts via auto-generated delegation tools.
-* **`BillingExplorer` (Mode: `task`)**: Specialised in spend queries, running on `gemini-4-neon` (`MEDIUM`) to query SQL safely, calculate costs, and output exact A2UI cost explorer/dashboard payloads.
-* **`InfrastructureAuditor` (Mode: `task`)**: Specialised in scanning unattached disks or idle IPs and retrieving live CAI asset metadata, running on `gemini-4-neon` (`MEDIUM`).
-* **`CloudAdvisor` (Mode: `task`)**: Specialised in live resource optimisation, running on `gemini-helium` (`LOW`) to query the GA Cloud Recommender API v1 (`get_cloud_recommendations`) first, with Gemini Cloud Assist MCP (`optimize_costs`, `investigate_issue`, `ask_cloud_assist`) retained for optional enrichment and operational anomaly diagnosis.
-* **`KnowledgeAssistant` (Mode: `single_turn`)**: Handles conceptual reference Q&A with the Developer Knowledge MCP, running on `gemini-helium` (`LOW`, `use_interactions_api=True`) for fast document summarisation (RAG) and low latency.
-* **`RootCauseAnalyst` (Mode: `task`)**: Investigates billing spikes and intra-day cost drivers on `gemini-4-neon` (`MEDIUM`) via `get_spike_forensics` (SKU/unit/label/hourly deltas + 5-domain dispatch to Monitoring/Audit Logs or CAI for `persistent_infra`) and `investigate_service_telemetry_window`.
+* **`BillingExplorer` (Mode: `task`)**: Specialised in spend queries and live Cloud Billing Budgets evaluation (`get_budget_status_and_alerts`, matching `service.id` and `creditTypesTreatment` including `INCLUDE_SPECIFIED_CREDITS`), running on `gemini-helium` (`MEDIUM`) to query SQL safely, calculate costs, and output exact A2UI cost explorer/dashboard payloads.
+* **`InfrastructureAuditor` (Mode: `task`)**: Specialised in scanning unattached disks or idle IPs, guardrail blast-radius sweeps, and retrieving live CAI asset metadata, running on `gemini-helium` (`MEDIUM`).
+* **`CloudAdvisor` (Mode: `task`)**: Specialised in live resource optimisation, running on `gemini-helium` (`MINIMAL`) to query the GA Cloud Recommender API v1 (`get_cloud_recommendations`) first, with Gemini Cloud Assist MCP (`optimize_costs`, `investigate_issue`, `ask_cloud_assist`) retained for optional enrichment and operational anomaly diagnosis.
+* **`KnowledgeAssistant` (Mode: `single_turn`)**: Handles conceptual reference Q&A with the Developer Knowledge MCP, running on `gemini-helium` (`MINIMAL`, `use_interactions_api=True`) for fast document summarisation (RAG) and low latency.
+* **`RootCauseAnalyst` (Mode: `task`)**: Investigates billing spikes and intra-day cost drivers on `gemini-helium` (`HIGH`, `ROOT_CAUSE_THINKING_LEVEL`) via `get_spike_forensics` (SKU/unit/label/hourly deltas + 5-domain dispatch to Monitoring/Audit Logs or CAI for `persistent_infra`) and `investigate_service_telemetry_window`.
+
+#### Agent Model, Thinking & Billing Config Matrix
+
+| Agent / Component | ADK Mode | Model Env / Default | Thinking Env / Default | Interactions API | Inference Endpoint & Billing Project |
+| :--- | :---: | :--- | :--- | :---: | :--- |
+| **`FinOpsCoordinator`** (`root_agent`) | `root` | `FAST_MODEL` (`gemini-helium`) | `ROOT_AGENT_THINKING_LEVEL` (`MINIMAL`) | `True` | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **`BillingExplorer`** (`billing_explorer`) | `task` | `MODEL` (`gemini-helium`) | `MODEL_THINKING_LEVEL` (`MEDIUM`) | `False`\* | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **`InfrastructureAuditor`** (`infrastructure_auditor`) | `task` | `MODEL` (`gemini-helium`) | `MODEL_THINKING_LEVEL` (`MEDIUM`) | `False`\* | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **`RootCauseAnalyst`** (`root_cause_analyst`) | `task` | `MODEL` (`gemini-helium`) | `ROOT_CAUSE_THINKING_LEVEL` (`HIGH`) | `False`\* | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **`CloudAdvisor`** (`cloud_advisor`) | `task` | `FAST_MODEL` (`gemini-helium`) | `FAST_MODEL_THINKING_LEVEL` (`MINIMAL`) | `False`\* | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **`KnowledgeAssistant`** (`knowledge_assistant`) | `single_turn` | `FAST_MODEL` (`gemini-helium`) | `FAST_MODEL_THINKING_LEVEL` (`MINIMAL`) | `True` | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **Semantic Cache Matcher** (`callbacks.py`) | stateless | `FAST_MODEL` (`gemini-helium`) | `FAST_MODEL_THINKING_LEVEL` (`MINIMAL`) | `True` (`store=False`) | Gemini Platform `global` → `GOOGLE_CLOUD_PROJECT` |
+| **ADK Eval Judge** (`eval_config.json`) | eval only | `judgeModel` (`gemini-helium`) | *(default)* | N/A | Gemini Platform `global` → dev/eval project ADC |
+
+*\*Temporarily `use_interactions_api=False` on `mode="task"` subagents pending upstream fix for `google/adk-python#8644`. When `GOOGLE_GENAI_USE_VERTEXAI=False` (optional local dev), LLM inference routes to Google AI Studio via `GEMINI_API_KEY`, while BigQuery/CAI/Budgets still authenticate via Google Cloud ADC and bill to `GOOGLE_CLOUD_BILLING_PROJECT` / `GOOGLE_CLOUD_PROJECT`.*
 
 
 ### State Sharing and Resiliency Guidelines
@@ -289,7 +304,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 1: Month-to-Date Spend & Trend Analysis
 
 - **User Prompts**: `"Show MTD spend"`, `"What is my cost forecast?"`, `"Summarise 30-day spend"`.
-- **Target Subagent**: `BillingExplorer` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `BillingExplorer` (`mode="task"`, Model: `gemini-helium`, Thinking: `MEDIUM`).
 - **Expected Tool Trajectory**:
   1. `get_precomputed_spend_analysis(days=30)`
   2. `finish_task(result=...)`
@@ -300,7 +315,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 2: Real-Time Intra-Day Cost Investigation
 
 - **User Prompts**: `"What drove costs today?"`, `"Why is my bill high today?"`, `"Who is running queries right now?"`.
-- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`) or `BillingExplorer`.
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-helium`, Thinking: `HIGH`) or `BillingExplorer`.
 - **Expected Tool Trajectory**:
   1. `get_today_top_services_and_usage()` ➔ Populates `state['today_top_services']`.
   2. `investigate_today_service_logs(target_services=[...])` ➔ Uses `state['today_top_services']` or explicit service names to query Cloud Audit Logs.
@@ -312,7 +327,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 3: Historical Cost Spike Root Cause Analysis
 
 - **User Prompts**: `"Why did costs spike on July 18th?"`, `"Investigate cost surge on 2026-07-18"`.
-- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-helium`, Thinking: `HIGH`).
 - **Expected Tool Trajectory**:
   1. `get_spike_forensics(date_str="YYYY-MM-DD", project_id=..., service=...)` (AT MOST ONCE).
   2. *(Optional drill-down)* `investigate_service_telemetry_window(target_services=[...], start_time=..., end_time=..., target_projects=[...])`.
@@ -324,7 +339,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 3b: Gemini & Agentic AI Spend Forensics
 
 - **User Prompts**: `"Break down my Gemini and Vertex AI spend by token type, cache hit ratio, dark AI spend, and API callers"`.
-- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-helium`, Thinking: `HIGH`).
 - **Expected Tool Trajectory**:
   1. `get_ai_spend_forensics(days=7, date_str=..., project_id=..., cost_basis=...)` (AT MOST ONCE).
   2. `finish_task(result=...)`
@@ -334,7 +349,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 3c: Serverless (Cloud Run) & BigQuery Job Forensics
 
 - **User Prompts**: `"Investigate my Cloud Run revision costs and non-prod min-instances, and show the top most expensive BigQuery queries over the last 24 hours."`.
-- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `RootCauseAnalyst` (`mode="task"`, Model: `gemini-helium`, Thinking: `HIGH`).
 - **Expected Tool Trajectory**:
   1. `get_cloud_run_forensics(days=7, date_str=..., project_id=..., service_name=...)`
   2. `get_top_bigquery_cost_jobs(hours=24, project_id=..., location=..., limit=10)`
@@ -346,7 +361,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 4: Zombie Resource Audit
 
 - **User Prompts**: `"Scan for unused resources"`, `"Audit zombie disks and idle IPs"`.
-- **Target Subagent**: `InfrastructureAuditor` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `InfrastructureAuditor` (`mode="task"`, Model: `gemini-helium`, Thinking: `MEDIUM`).
 - **Expected Tool Trajectory**:
   1. `list_zombie_resources()`
   2. `get_cai_metadata_for_resources(...)`
@@ -357,7 +372,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 4b: Blast-Radius Cost Guardrail Audit
 
 - **User Prompts**: `"Audit my cost guardrails across budgets, Cloud Run max-instances, BigQuery quotas, and unrestricted API keys"`.
-- **Target Subagent**: `InfrastructureAuditor` (`mode="task"`, Model: `gemini-4-neon`, Thinking: `MEDIUM`).
+- **Target Subagent**: `InfrastructureAuditor` (`mode="task"`, Model: `gemini-helium`, Thinking: `MEDIUM`).
 - **Expected Tool Trajectory**:
   1. `audit_cost_guardrails(project_id=..., limit_projects=5)` (AT MOST ONCE; no zombie sweep unless also requested).
   2. `finish_task(result=...)`
@@ -367,7 +382,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 5: Active Resource Optimization
 
 - **User Prompts**: `"Optimize active resources"`, `"How can I reduce Cloud Run / Vertex AI costs?"`.
-- **Target Subagent**: `CloudAdvisor` (`mode="task"`, Model: `gemini-helium`, Thinking: `LOW`).
+- **Target Subagent**: `CloudAdvisor` (`mode="task"`, Model: `gemini-helium`, Thinking: `MINIMAL`).
 - **Expected Tool Trajectory**:
   1. `get_cloud_recommendations(project_ids=[...], locations=[...])` (GA Cloud Recommender API v1, primary)
   2. *(Optional)* `optimize_costs` / `investigate_issue` (Gemini Cloud Assist MCP — Private Preview / entitlement-gated)
@@ -378,7 +393,7 @@ To support automated agent evaluation (ADK Evaluation Flywheel & Trajectory Anal
 #### Trajectory 6: Architectural Guidelines & Best Practices Q&A
 
 - **User Prompts**: `"Align with GCP best practices"`, `"What is the best practice for Cloud Storage tiering?"`.
-- **Target Subagent**: `KnowledgeAssistant` (`mode="single_turn"`, Model: `gemini-helium`, Thinking: `LOW`).
+- **Target Subagent**: `KnowledgeAssistant` (`mode="single_turn"`, Model: `gemini-helium`, Thinking: `MINIMAL`).
 - **Expected Tool Trajectory**:
   1. `gde_mcp_answer_query(query=...)` or `gde_mcp_search_documents(...)`
   2. Direct single-turn Markdown answer with official GCP documentation citations.

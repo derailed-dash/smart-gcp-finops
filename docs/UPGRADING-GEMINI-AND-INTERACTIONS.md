@@ -100,6 +100,22 @@ This document tracks the real-world Phase 2 upgrade of **FinSavant** from `gemin
 
 *\*Scores shown as `tool_use / final_response`. Every single case achieved **`1.0 / 1.0` on `rubric_based_final_response_quality_v1`** in the post-fix Phase 2 run! The lone remaining failure (`cloud_advisor_rightsizing` tool use `0.5`) is the pre-existing `CLOUD_ADVISOR_INSTRUCTION` prompt defect carried over from Phase 1: it instructs `cloud_advisor` to call `ask_cloud_assist` instead of `optimize_costs`, violating the MCP tool's exclusion note.*
 
+## Follow-Up Tuning: Tiered `gemini-helium` (December 2026)
+
+A subsequent 3-way live ADK eval across all 11 scenarios in `finops_scenarios.evalset.json` consolidated all 6 agents onto **`gemini-helium`** (`global` endpoint, ~2× lower token price than `gemini-4-neon`) with empirically tuned per-agent thinking levels:
+
+| Metric (11 Scenarios) | `gemini-4-neon (MEDIUM)` + `gemini-helium (LOW)` | `gemini-helium (HIGH)` + `gemini-helium (MINIMAL)` | `gemini-helium (MEDIUM)` + `gemini-helium (MINIMAL)` |
+| :--- | :---: | :---: | :---: |
+| **Tool Use Quality** | `1.000` (11/11) | `1.000` (11/11) | `1.000` (11/11) |
+| **Final Response Quality** | `0.955` (9/11) | **`1.000` (11/11)** | `0.932` (8/11) |
+| **Avg Tokens / Scenario** | `29,693` | `45,982` *(32.7k excl. 178.7k outlier)* | **`28,615`** |
+| **Avg Duration / Scenario** | `65.8s` | `71.3s` | **`59.5s`** |
+
+- **`FAST_MODEL_THINKING_LEVEL` → `MINIMAL`:** `cloud_advisor_rightsizing` and `knowledge_best_practices` both stayed `1.00 / 1.00`.
+- **`MODEL` → `gemini-helium` (`MODEL_THINKING_LEVEL=MEDIUM`):** Prevented `billing_explorer` over-exploration on `net_spend_after_credits` (`178,693 → 33,754` tokens, `109.9s → 55.5s`).
+- **`ROOT_CAUSE_THINKING_LEVEL` → `HIGH` (new default in `config.py`):** `root_cause_analyst` dipped from `1.00 → 0.75` on 2 of 3 forensics scenarios at `MEDIUM` (`serverless_and_bq_forensics`, `gemini_ai_spend_forensics`), so it stays on `HIGH`.
+- See [docs/architecture-and-walkthrough.md](architecture-and-walkthrough.md#agent-model-thinking--billing-config-matrix) for the current per-agent model, thinking, and billing matrix.
+
 ## Feedback on `migrating-to-newer-gemini` Skill
 
 - Update Step 3's `gemini-decision-2` line, which still claims `gemini-decision-2` is *"not currently served on Google Cloud IAM/Agent Platform"*. It is now live in Preview on Gemini Platform (`global`, `us`, `eu`) over IAM/WIF (omitting `api_version` when `vertexai=True`).

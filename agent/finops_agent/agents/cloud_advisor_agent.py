@@ -57,7 +57,8 @@ cloud_advisor = Agent(
         use_interactions_api=False,
     ),
     generate_content_config=build_thinking_generate_content_config(
-        settings.fast_model_thinking_level
+        settings.fast_model_thinking_level,
+        default=types.ThinkingLevel.MINIMAL,
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + CLOUD_ADVISOR_INSTRUCTION,
     tools=[

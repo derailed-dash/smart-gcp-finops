@@ -66,11 +66,12 @@ class Settings(BaseSettings):
     # Agent
     app_name: str = "smart_gcp_finops"  # must use underscores, not hyphens
     log_level: str = "INFO"
-    model: str = "gemini-4-neon"
+    model: str = "gemini-helium"
     fast_model: str = "gemini-helium"
     model_thinking_level: str = "MEDIUM"
-    fast_model_thinking_level: str = "LOW"
+    fast_model_thinking_level: str = "MINIMAL"
     root_agent_thinking_level: str = "MINIMAL"
+    root_cause_thinking_level: str = "HIGH"
     max_tool_calls_per_turn: int = 25
     local_developer_email: str = "local-dev@example.com"
     playground_service_identity: str = "vais-query-reasoning-engine"  # Identity used by the GCP Console Playground to query reasoning engines; used to apply restricted project scoping defensively

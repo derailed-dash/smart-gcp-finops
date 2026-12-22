@@ -27,7 +27,7 @@ By default, `GOOGLE_GENAI_USE_VERTEXAI=True`. In this mode:
 
 Developers can optionally switch model inferences to Google AI Studio by setting `GOOGLE_GENAI_USE_VERTEXAI=False` in `.env`:
 * In this mode, the application loads `GEMINI_API_KEY` from environment settings and passes it to the `google-genai` client SDK.
-* All Gemini model calls (`gemini-4-neon` and `gemini-helium`) are routed to Google AI Studio (`generativelanguage.googleapis.com`).
+* All Gemini model calls (`gemini-helium`) are routed to Google AI Studio (`generativelanguage.googleapis.com`).
 
 > [!IMPORTANT]
 > **Google Cloud ADC is Always Required**: Even if `GEMINI_API_KEY` is used for LLM inference, FinSavant still requires valid Google Cloud IAM credentials (ADC) to execute BigQuery billing export queries and perform Cloud Asset Inventory (CAI) resource sweeps.
@@ -40,19 +40,19 @@ Running FinSavant incurs costs across four main categories:
 
 | Cost Category | Component / Service | Primary Driver |
 | :--- | :--- | :--- |
-| **1. LLM / GenAI** | Gemini Platform (`gemini-4-neon`, `gemini-helium`) | Input/output tokens and thinking tokens per turn |
+| **1. LLM / GenAI** | Gemini Platform (`gemini-helium`) | Input/output tokens and thinking tokens per turn |
 | **2. BigQuery** | Billing export datasets | Bytes scanned by analytical SQL queries |
 | **3. Infrastructure** | Cloud Run & Agent Runtime | Active compute allocation (scales to zero when idle) |
 | **4. Asset Scans** | Cloud Asset Inventory & Developer Knowledge | Typically within free tier / negligible API call cost |
 
 ### 1. Generative AI / Model Inference Costs (Gemini Platform)
 
-* **Models In Use**:
-  * `gemini-4-neon`: Reasoning-intensive analytical subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`).
-  * `gemini-helium`: Fast model for the root coordinator (`FinOpsCoordinator`), lightweight subagents (`CloudAdvisor`, `KnowledgeAssistant`), and semantic caching.
-* **Billing Location**: Charged directly to the Google Cloud Billing Account attached to `GOOGLE_CLOUD_PROJECT` under Gemini Platform pricing (per 1M input/output tokens).
+* **Models & Billing Mapping**:
+  * All 6 agents and semantic caching now run on **`gemini-helium`** (`global` endpoint, implicit caching only) with tiered thinking levels: `MINIMAL` for `FinOpsCoordinator`, `CloudAdvisor`, `KnowledgeAssistant`, and semantic cache lookup; `MEDIUM` for `BillingExplorer` and `InfrastructureAuditor`; and `HIGH` for `RootCauseAnalyst` (`ROOT_CAUSE_THINKING_LEVEL=HIGH`).
+  * See the full per-agent model, thinking-level, endpoint, and billing table in [docs/architecture-and-walkthrough.md](architecture-and-walkthrough.md#agent-model-thinking--billing-config-matrix).
+* **Billing Location**: Charged directly to the Google Cloud Billing Account attached to `GOOGLE_CLOUD_PROJECT` under Gemini Platform pricing (per 1M input/output tokens; `gemini-helium` is \$1.50 / \$7.50 per 1M input/output tokens).
 * **Built-in Cost Optimisations**:
-  * **Implicit Context Caching**: `gemini-4-neon` and `gemini-helium` automatically cache repeated prompt prefixes model-side without explicit `ContextCacheConfig` storage overhead.
+  * **Implicit Context Caching**: `gemini-helium` automatically caches repeated prompt prefixes model-side without explicit `ContextCacheConfig` storage overhead.
   * **3-Layer Investigation Caching**: Bounded, fail-closed caching across the BFF SSE cache, Agent Runtime exact/`gemini-helium` semantic cache, and cross-session forensics caches avoids repeating identical queries (see [docs/architecture-and-walkthrough.md](architecture-and-walkthrough.md#design-decisions-adrs)).
   * **Python Precomputation**: Executes heavy data aggregations natively in Python (`get_precomputed_spend_analysis`), reducing LLM reasoning loop turns and token generation.
 
