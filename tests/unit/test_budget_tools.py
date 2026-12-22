@@ -403,6 +403,16 @@ def test_budget_status_filters_services_and_specified_credits_accurately():
                 "amount": {"specifiedAmount": {"currencyCode": "GBP", "units": "25"}},
                 "thresholdRules": [{"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"}],
             },
+            {
+                "displayName": "specified-empty-fallback-and-unspecified-credit",
+                "budgetFilter": {
+                    "projects": ["projects/990382"],
+                    "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS",
+                    "creditTypes": [],
+                },
+                "amount": {"specifiedAmount": {"currencyCode": "GBP", "units": "20"}},
+                "thresholdRules": [{"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"}],
+            },
         ]
     }
     mock_budgets_api = MagicMock()
@@ -412,6 +422,7 @@ def test_budget_status_filters_services_and_specified_credits_accurately():
 
     bq_rows = [
         # dazbo-github-automation: £16.24 on Vertex AI (C7E2), £0 on Gemini API (AEFD)
+        # Plus a £2.00 credit with credit_type=None (bucketed as UNSPECIFIED)
         {
             "project_id": "dazbo-github-automation",
             "project_number": "990382",
@@ -419,6 +430,15 @@ def test_budget_status_filters_services_and_specified_credits_accurately():
             "currency": "GBP",
             "gross_mtd": 16.24,
             "credit_amount": 0.0,
+            "credit_type": None,
+        },
+        {
+            "project_id": "dazbo-github-automation",
+            "project_number": "990382",
+            "service_id": "C7E2-9256-1C43",
+            "currency": "GBP",
+            "gross_mtd": 0.0,
+            "credit_amount": -2.0,
             "credit_type": None,
         },
         # dazbo-portfolio: £9.36 gross, -£3.74 DISCOUNT, -£5.62 PROMOTION -> £5.62 with specified
@@ -467,10 +487,14 @@ def test_budget_status_filters_services_and_specified_credits_accurately():
         patch(
             "finops_agent.app_utils.budget_tools.execute_cached_bigquery_sql",
             return_value=bq_rows,
-        ),
+        ) as mock_bq,
     ):
         mock_settings.google_cloud_billing_account = "012345-6789AB-CDEF01"
         res = get_budget_status_and_alerts(tool_context=ctx)
+
+    executed_sql = mock_bq.call_args.kwargs["sql"]
+    assert "UNION ALL" in executed_sql
+    assert "UNNEST(b.credits)" in executed_sql
 
     by_name = {b["display_name"]: b for b in res["budgets"]}
     assert by_name["gemini-api-only"]["actual_mtd_spend"] == 0.0
@@ -479,3 +503,6 @@ def test_budget_status_filters_services_and_specified_credits_accurately():
     assert by_name["portfolio-specified-credits"]["status"] == "BREACHED"
     assert "PROMOTION" not in by_name["portfolio-specified-credits"]["scope_note"]
     assert "verify exact Cloud Billing scope" in by_name["labels-approx-budget"]["scope_note"]
+    fallback_b = by_name["specified-empty-fallback-and-unspecified-credit"]
+    assert fallback_b["actual_mtd_spend"] == 14.24
+    assert "treated as all credits" in fallback_b["scope_note"]

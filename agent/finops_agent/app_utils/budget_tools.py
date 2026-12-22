@@ -371,9 +371,9 @@ GROUP BY b.project_id, b.service_id, c.type;
         if gross_val != 0.0:
             proj_svc = gross_by_proj_svc.setdefault(pid, {})
             proj_svc[sid] = proj_svc.get(sid, 0.0) + gross_val
-        c_type = str(row.get("credit_type") or "").strip().upper()
+        c_type = str(row.get("credit_type") or "").strip().upper() or "UNSPECIFIED"
         c_amt = float(row.get("credit_amount") or 0.0)
-        if c_type and c_amt != 0.0:
+        if c_amt != 0.0:
             svc_credits = credits_by_proj_svc.setdefault(pid, {}).setdefault(sid, {})
             svc_credits[c_type] = svc_credits.get(c_type, 0.0) + c_amt
 

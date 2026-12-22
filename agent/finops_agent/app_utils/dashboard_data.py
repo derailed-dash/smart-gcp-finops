@@ -532,6 +532,8 @@ def get_actual_dashboard_metrics(
         "costBasis": basis,
         "mtdSpend": mtd_spend,
         "mtdGrossSpend": round(mtd_gross_spend, 2),
+        # Deliberately clamp negative net MTD to 0.0 (avoiding -£0.01 rounding dust and negative
+        # KPI spend cards); creditsTotal below retains the exact unclamped credit delta.
         "mtdNetSpend": (
             0.0 if (mtd_net_spend < 0 or abs(mtd_net_spend) < 0.005) else round(mtd_net_spend, 2)
         ),
