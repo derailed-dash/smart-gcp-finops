@@ -108,8 +108,8 @@ A subsequent 3-way live ADK eval across all 11 scenarios in `finops_scenarios.ev
 | :--- | :---: | :---: | :---: | :---: |
 | **Tool Use Quality** | `1.000` (11/11) | `1.000` (11/11) | `1.000` (11/11) | **`1.000` (11/11)** |
 | **Final Response Quality** | `0.955` (9/11) | **`1.000` (11/11)** | `0.932` (8/11) | **`1.000` (11/11)\*** |
-| **Avg Tokens / Scenario** | `29,693` | `45,982` *(32.7k excl. 178.7k outlier)* | **`28,615`** | **`29,925`** |
-| **Avg Duration / Scenario** | `65.8s` | `71.3s` | `59.5s` | **`49.5s` (-24.8%)** |
+| **Avg Tokens / Scenario** | `29,693` | `45,982` *(32.7k excl. 178.7k outlier)* | **`28,615`** | `29,925` |
+| **Avg Duration / Scenario** | `65.8s` | `71.3s` | `59.5s` | **`49.5s` (-24.8% vs neon baseline)** |
 
 *\*Initial shipped-hybrid run (`6m43s` wall) scored `9/11` (`0.932`) with all 4 `BillingExplorer`, all 3 `RootCauseAnalyst`, `CloudAdvisor`, and `guardrails_audit` scenarios at `1.00 / 1.00`. After tightening `finops_grounding_and_actionability` in `tests/eval/eval_config.json` to allow runtime scope metadata supplied to the agent, a targeted re-test scored **`1.00 / 1.00`** on both `knowledge_best_practices` (`41.15s`, `19,114` tokens; prior run hit a transient MCP `Connection closed`) and `zombie_resource_audit` (`45.07s`, `22,751` tokens) — bringing the original 11 scenarios to **`11/11` (`1.000`)**. A new 12th scenario (`budget_status_and_alerts`) passed `tool_use_quality = 1.00` (`24.48s`, `28,753` tokens); its `rubric_based_final_response_quality_v1` returned `NOT_EVALUATED` due to ADK's local evaluator throwing `root_agent not found in the agentic system` on the deterministic fast-path bypass.*
 

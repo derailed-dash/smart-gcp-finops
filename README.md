@@ -46,7 +46,7 @@ For detailed functional specifications, refer to the [Product Requirement Docume
 | [docs/architecture-and-walkthrough.md](docs/architecture-and-walkthrough.md) | System blueprint, ADR table, 3-layer caching, and component data flows |
 | [docs/DESIGN.md](docs/DESIGN.md) | Emerald Cyber visual identity, Stitch YAML tokens, and UI components |
 | [docs/testing.md](docs/testing.md) | Test strategy, static quality gates, unit/integration suites, and ADK evals |
-| [docs/RUBRIC.md](docs/RUBRIC.md) | 3-tier verification rubric (`B1`–`B18`) for `tiered-rubric-loop` |
+| [docs/RUBRIC.md](docs/RUBRIC.md) | 3-tier verification rubric (`B1`–`B19`) for `tiered-rubric-loop` |
 | [docs/authentication-and-costs.md](docs/authentication-and-costs.md) | Authentication model (Gemini Platform IAM vs `GEMINI_API_KEY`) and cost drivers |
 | [docs/UPGRADING-GEMINI-AND-INTERACTIONS.md](docs/UPGRADING-GEMINI-AND-INTERACTIONS.md) | Gemini 4 / Helium & Interactions API migration log |
 | [docs/spec_multiagent_split.md](docs/spec_multiagent_split.md) | Multi-agent split technical specification |
@@ -92,7 +92,7 @@ smart-gcp-finops/
 │   ├── images/                # Diagrams and architectural visual assets
 │   ├── DESIGN.md              # Visual identity, components, and UI design
 │   ├── PRODUCT.md             # Product requirements, specifications, and success metrics
-│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B18)
+│   ├── RUBRIC.md              # 3-tier verification rubric (B1–B19)
 │   ├── UPGRADING-GEMINI-AND-INTERACTIONS.md # Gemini 4 / Helium & Interactions API upgrade log
 │   ├── architecture-and-walkthrough.md # Solution blueprints, ADRs, and component data flows
 │   ├── authentication-and-costs.md # Authentication model (Gemini Platform IAM vs API key) and cost drivers
