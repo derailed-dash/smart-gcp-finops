@@ -533,6 +533,14 @@ async def test_before_model_bypass_deterministic_inbound_fastpath():
             "root_cause_analyst",
         ),
         (
+            "Break down our Gemini and AI spend over the last 7 days by token category, model tier, and labels.",
+            "root_cause_analyst",
+        ),
+        (
+            "Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.",
+            "root_cause_analyst",
+        ),
+        (
             "Run a 3-month cost forecast and explain any projected anomalies.",
             "billing_explorer",
         ),

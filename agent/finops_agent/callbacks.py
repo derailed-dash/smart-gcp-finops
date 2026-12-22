@@ -468,6 +468,8 @@ _DETERMINISTIC_INBOUND_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
             "run spend forensics",
             "identify and analyze the recent cost anomalies",
             "break down our gemini, ai, and cloud run spend",
+            "break down our gemini and ai spend",
+            "break down our cloud run and serverless spend",
         ),
         "root_cause_analyst",
     ),

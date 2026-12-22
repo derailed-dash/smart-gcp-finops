@@ -492,15 +492,15 @@ body {
 /* KPI Dashboard Cards */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 16px;
   margin-bottom: 32px;
 }
 
 .kpi-card {
   background-color: var(--color-surface-high);
   border-radius: var(--radius-lg);
-  padding: 24px;
+  padding: 20px;
   position: relative;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.02);

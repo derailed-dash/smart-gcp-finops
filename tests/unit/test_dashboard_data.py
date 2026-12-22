@@ -387,6 +387,10 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
     mock_client.query.side_effect = query_side_effect
 
     metrics = get_actual_dashboard_metrics(cost_basis="gross")
+    assert metrics["aiSpend"] == 60.0
+    assert metrics["aiSharePct"] == 60.0
+    assert metrics["serverlessSpend"] == 15.0
+    assert metrics["serverlessSharePct"] == 15.0
     assert metrics["aiServerlessSpend"] == 75.0
     assert metrics["aiServerlessSharePct"] == 75.0
     assert metrics["biggestMover"] is not None

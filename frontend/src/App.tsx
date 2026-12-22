@@ -101,6 +101,10 @@ export default function App() {
     forecast: 0,
     anomaliesCount: 0,
     zombieWaste: 0,
+    aiSpend: 0,
+    aiSharePct: 0,
+    serverlessSpend: 0,
+    serverlessSharePct: 0,
     aiServerlessSpend: 0,
     aiServerlessSharePct: 0,
     biggestMover: null,
@@ -1663,29 +1667,57 @@ export default function App() {
                     className="kpi-card"
                     role="button"
                     tabIndex={0}
-                    aria-label="Break down AI and Serverless spend"
+                    aria-label="Break down AI and Gemini spend"
                     onClick={() => {
                       if (!isStreaming) {
-                        handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                        handleSendMessage("Break down our Gemini and AI spend over the last 7 days by token category, model tier, and labels.");
                       }
                     }}
                     onKeyDown={e => {
                       if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                         e.preventDefault();
-                        handleSendMessage("Break down our Gemini, AI, and Cloud Run spend over the last 7 days by token category, revision, and labels.");
+                        handleSendMessage("Break down our Gemini and AI spend over the last 7 days by token category, model tier, and labels.");
                       }
                     }}
-                    title="Click to break down AI & Serverless spend"
+                    title="Click to break down AI & Gemini spend"
                   >
-                    <div className="kpi-label">AI & Serverless Share</div>
-                    <div className="kpi-value text-glow-teal">{Number(dashboardRenderData.aiServerlessSharePct ?? 0).toFixed(1)}%</div>
+                    <div className="kpi-label">AI Share</div>
+                    <div className="kpi-value text-glow-teal">{Number(dashboardRenderData.aiSharePct ?? 0).toFixed(1)}%</div>
                     <div style={{ color: 'var(--color-tertiary)', fontSize: '12px' }}>
-                      {currencySymbol}{Number(dashboardRenderData.aiServerlessSpend ?? 0).toLocaleString()} MTD
+                      {formatUnsignedCurrency(Number(dashboardRenderData.aiSpend ?? 0), currencySymbol)} MTD
                     </div>
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
                       {dashboardRenderData.biggestMover
                         ? `${dashboardRenderData.biggestMover.window}: ${dashboardRenderData.biggestMover.service} (${formatSignedCurrency(Number(dashboardRenderData.biggestMover.delta), currencySymbol)})`
-                        : 'AI, Gemini & Serverless share'}
+                        : 'Gemini & Agent Platform'}
+                    </div>
+                  </div>
+
+                  <div 
+                    className="kpi-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Break down Serverless and Cloud Run spend"
+                    onClick={() => {
+                      if (!isStreaming) {
+                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.");
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
+                        e.preventDefault();
+                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.");
+                      }
+                    }}
+                    title="Click to break down Cloud Run & Serverless spend"
+                  >
+                    <div className="kpi-label">Serverless Share</div>
+                    <div className="kpi-value text-glow-emerald">{Number(dashboardRenderData.serverlessSharePct ?? 0).toFixed(1)}%</div>
+                    <div style={{ color: 'var(--color-primary)', fontSize: '12px' }}>
+                      {formatUnsignedCurrency(Number(dashboardRenderData.serverlessSpend ?? 0), currencySymbol)} MTD
+                    </div>
+                    <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
+                      Cloud Run, Functions &amp; Pub/Sub
                     </div>
                   </div>
                 </div>
