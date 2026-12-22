@@ -93,7 +93,7 @@ For local development and container runtime, configuration is driven by variable
 | `GOOGLE_CLOUD_PROJECT` | Deployment Target | The Google Cloud project ID hosting the active app runtime (e.g., staging project during local dev). |
 | `CICD_PROJECT_ID` | CI/CD Infrastructure | The project ID hosting the CI/CD resources (Artifact Registry, WIF). |
 | `GOOGLE_CLOUD_REGION` | Infrastructure Region | The default region where Cloud Run and other regional services are deployed (e.g., `europe-west1`). |
-| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Platform | The Gemini Platform API endpoint location. Should generally be set to `global` to support general-use models like `gemini-4-neon` and `gemini-helium`, as regional endpoints like `europe-west1` do not host them. |
+| `GOOGLE_CLOUD_LOCATION` | GenAI / Gemini Platform | The Gemini Platform API endpoint location. Should generally be set to `global` to support `gemini-helium`, as regional endpoints like `europe-west1` do not host it. |
 | `GOOGLE_CLOUD_BILLING_ACCOUNT` | Billing Scope | The target GCP Billing Account ID being audited (formatted as `XXXXXX-XXXXXX-XXXXXX`). |
 | `GOOGLE_CLOUD_BILLING_LOCATION` | Billing / BigQuery | The geographic location of the BigQuery billing export dataset (e.g. `europe-west4`). |
 | `GOOGLE_CLOUD_BILLING_PROJECT` | Billing Project | The ID of the project hosting the BigQuery billing export dataset (for query execution and data viewing). |
@@ -101,10 +101,11 @@ For local development and container runtime, configuration is driven by variable
 | `SERVICE_SA` | Security / Identity | Prefix name of the custom application service account (e.g., `smart-gcp-finops-app`). |
 | `SERVICE_SA_EMAIL` | Security / Identity | The full email address of the application service account. |
 | `GOOGLE_GENAI_USE_VERTEXAI` | GenAI Backend | Boolean flag (`True`/`False`) indicating whether to authenticate using Gemini Platform IAM instead of raw Gemini API keys. |
-| `MODEL` | GenAI Reasoning | The primary model ID used by the ADK agent for cost analysis (e.g., `gemini-4-neon`). |
-| `FAST_MODEL` | GenAI Caching / Routing | The fast model ID used for semantic caching and request routing (e.g., `gemini-helium`). |
-| `MODEL_THINKING_LEVEL` | GenAI Reasoning | Thinking level for `MODEL` (e.g., `LOW`, `MEDIUM`, `HIGH`; default `MEDIUM`). |
-| `FAST_MODEL_THINKING_LEVEL` | GenAI Caching / Routing | Thinking level for `FAST_MODEL` (e.g., `MINIMAL`, `LOW`, `MEDIUM`; default `LOW`). |
+| `MODEL` | GenAI Reasoning | The primary model ID used by analytical subagents (`BillingExplorer`, `InfrastructureAuditor`, `RootCauseAnalyst`; default: `gemini-helium`). |
+| `FAST_MODEL` | GenAI Caching / Routing | The fast model ID used for semantic caching, routing, `CloudAdvisor`, and `KnowledgeAssistant` (default: `gemini-helium`). |
+| `MODEL_THINKING_LEVEL` | GenAI Reasoning | Thinking level for `BillingExplorer` and `InfrastructureAuditor` (`LOW`, `MEDIUM`, `HIGH`; default `MEDIUM`). |
+| `FAST_MODEL_THINKING_LEVEL` | GenAI Caching / Routing | Thinking level for `FAST_MODEL` subagents and semantic caching (`MINIMAL`, `LOW`, `MEDIUM`; default `MINIMAL`). |
+| `ROOT_CAUSE_THINKING_LEVEL` | GenAI Forensics | Optional override for `RootCauseAnalyst` thinking level (`LOW`, `MEDIUM`, `HIGH`; default `HIGH` in `config.py` — no Terraform variable required). |
 | `GOOGLE_CLOUD_ORGANIZATION` | Infrastructure Scope | (Optional) The numeric ID of the Google Cloud Organization to enable Org-wide Cloud Asset searches. |
 | `LOCAL_DEVELOPER_EMAIL` | Local Scoping / Testing | **Required**. The email address of the developer (e.g. `developer@example.com`) used to look up and filter project access permissions when running locally. |
 | `OTEL_TO_CLOUD` | Telemetry / Tracing | Set to `true` to export OpenTelemetry traces to Google Cloud Trace. |
@@ -115,6 +116,7 @@ For local development and container runtime, configuration is driven by variable
 
 The following APIs must be enabled in the projects where the agent or Terraform runs:
 - **Cloud Billing API** (`cloudbilling.googleapis.com`): Required for project discovery via the Billing API.
+- **Cloud Billing Budgets API** (`billingbudgets.googleapis.com`): Required for live budget status and threshold evaluation (`get_budget_status_and_alerts`) and guardrail audits.
 - **Cloud Asset API** (`cloudasset.googleapis.com`): Required for inspecting infrastructure resources.
 - **Developer Knowledge API** (`developerknowledge.googleapis.com`): Required for cross-referencing GCP best practices.
 - **Artifact Registry API** (`artifactregistry.googleapis.com`): Required for hosting container images in the CI/CD project.
@@ -202,11 +204,11 @@ The agent and infrastructure are configured using variables in `deployment/terra
 | `google_cloud_organization_id` | (Required) The numeric ID of your Google Cloud Organization. If you do not use an organization, you must set this to an empty string (`""`) in your `env.tfvars` to satisfy Terraform variable validation. |
 | `orgless_monitored_project_ids` | (Optional) List of standalone (orgless) GCP project IDs linked to the billing account that Terraform grants discovery and advisor roles on (`default = []`). Even when using an Organisation, any billing-linked projects outside it must be listed here (or granted manually) to appear in FinSavant. |
 | `google_genai_use_vertexai` | Whether to use Gemini Platform for Gemini (default: `true`). |
-| `google_cloud_location` | The location for Gemini Platform API endpoint calls. Should generally be set to `global` because `gemini-4-neon` and `gemini-helium` are not offered on regional endpoints like `europe-west1`. |
-| `model` | The primary model used for reasoning (default: `gemini-4-neon`). |
+| `google_cloud_location` | The location for Gemini Platform API endpoint calls. Should generally be set to `global` because `gemini-helium` is not offered on regional endpoints like `europe-west1`. |
+| `model` | The primary model used for reasoning (default: `gemini-helium`). |
 | `fast_model` | The fast model used for semantic caching and routing (default: `gemini-helium`). |
 | `model_thinking_level` | Thinking level for `model` (default: `MEDIUM`). |
-| `fast_model_thinking_level` | Thinking level for `fast_model` (default: `LOW`). |
+| `fast_model_thinking_level` | Thinking level for `fast_model` (default: `MINIMAL`). |
 | `cloud_run_staging_min_instances` / `cloud_run_prod_min_instances` | Minimum scaling count for Cloud Run (e.g., `0`). |
 | `cloud_run_staging_max_instances` / `cloud_run_prod_max_instances` | Maximum scaling count for Cloud Run (e.g., `1` for dev, `10` for prod). |
 | `agent_runtime_staging_min_instances` / `agent_runtime_prod_min_instances` | Minimum scaling count for Agent Runtime (e.g., `0`). |
@@ -224,7 +226,7 @@ This table is the single source of truth for IAM permissions across identities a
 
 | Identity | Scope | Exact Roles | Managed By | Why Required |
 | :--- | :--- | :--- | :--- | :--- |
-| **App SA** (`smart-gcp-finops-app@finops-admin-{dev,prd}.iam.gserviceaccount.com`) | Billing Account | `roles/billing.viewer` | Terraform (`iam.tf`) | Lists projects linked to `billing_account_id`. |
+| **App SA** (`smart-gcp-finops-app@finops-admin-{dev,prd}.iam.gserviceaccount.com`) | Billing Account | `roles/billing.viewer` | Terraform (`iam.tf`) | Lists projects linked to `billing_account_id` and reads Cloud Billing Budgets v1 (`billing.budgets.list` / `get`). |
 | **App SA** | Billing Export Project (`google_cloud_billing_project`) | `roles/bigquery.dataViewer`, `roles/bigquery.jobUser` | Terraform (`iam.tf`) | Reads BigQuery billing export tables and executes queries billed to the central project. |
 | **App SA** | Deploy Projects (`finops-admin-dev`, `finops-admin-prd`) | `roles/aiplatform.user`, `roles/logging.logWriter`, `roles/cloudtrace.agent`, `roles/storage.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/bigquery.jobUser`, `roles/cloudasset.viewer`, `roles/geminicloudassist.user`, `roles/cloudaicompanion.user`, `roles/recommender.viewer` | Terraform (`iam.tf` + `variables.tf`) | Runs Agent Runtime, writes logs/traces, stores artifacts, and invokes GA Cloud Recommender v1 / Cloud Assist MCP tools (`roles/geminicloudassist.user` already includes `mcp.tools.call`). |
 | **App SA** | GCP Organisation (`google_cloud_organization_id`, if set) | `roles/cloudasset.viewer`, `roles/recommender.viewer`, `roles/cloudaicompanion.user`, `roles/geminicloudassist.user`, `roles/monitoring.viewer`, `roles/logging.viewer` | Terraform (`iam.tf`) | Org-wide Cloud Asset Inventory discovery (`searchAllResources` / `searchAllIamPolicies`), live GA Cloud Recommender v1 insights, Cloud Monitoring `serviceruntime`/Cloud Run probes, and Cloud Audit Log forensics. *(In multi-team enterprise deployments, narrow Org-level `roles/logging.viewer` to Prod or scoped Log Views via `roles/logging.viewAccessor`, and scope `roles/geminicloudassist.user` to deploy/quota projects or a narrower custom role as it also grants Storage/Cloud Build read and App Hub/Design Center write permissions.)* |
@@ -270,10 +272,10 @@ To separate responsibilities and maintain security, the repository uses two dist
 | `billing_account_id` | `vars.GOOGLE_CLOUD_BILLING_ACCOUNT` | `GOOGLE_CLOUD_BILLING_ACCOUNT` | BFF & Agent | Billing account ID to analyse. |
 | `google_cloud_organization_id` | `vars.GOOGLE_CLOUD_ORGANIZATION` | `GOOGLE_CLOUD_ORGANIZATION` | BFF & Agent | Numeric ID of the GCP Organisation. |
 | `google_genai_use_vertexai` | `vars.GOOGLE_GENAI_USE_VERTEXAI` | `GOOGLE_GENAI_USE_VERTEXAI` | BFF & Agent | Boolean flag to enable Gemini Platform connectivity. |
-| `model` | `vars.MODEL` | `MODEL` | BFF & Agent | Reasoning model (e.g. `gemini-4-neon`). |
-| `fast_model` | `vars.FAST_MODEL` | `FAST_MODEL` | BFF & Agent | Fast model (e.g. `gemini-helium`). |
-| `model_thinking_level` | `vars.MODEL_THINKING_LEVEL` | `MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `MODEL` (default `MEDIUM`). |
-| `fast_model_thinking_level` | `vars.FAST_MODEL_THINKING_LEVEL` | `FAST_MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `FAST_MODEL` (default `LOW`). |
+| `model` | `vars.MODEL` | `MODEL` | BFF & Agent | Reasoning model (default `gemini-helium`). |
+| `fast_model` | `vars.FAST_MODEL` | `FAST_MODEL` | BFF & Agent | Fast model (default `gemini-helium`). |
+| `model_thinking_level` | `vars.MODEL_THINKING_LEVEL` | `MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `BillingExplorer` / `InfrastructureAuditor` (default `MEDIUM`). |
+| `fast_model_thinking_level` | `vars.FAST_MODEL_THINKING_LEVEL` | `FAST_MODEL_THINKING_LEVEL` | BFF & Agent | Thinking level for `FAST_MODEL` (default `MINIMAL`). |
 | `rca_cost_increase_threshold` | `vars.RCA_COST_INCREASE_THRESHOLD` | `RCA_COST_INCREASE_THRESHOLD` | BFF & Agent | Cost spike delta threshold (default `0.5` / £0.50) to filter background noise in RCA. |
 | `spend_analysis_daily_cost_threshold` | `vars.SPEND_ANALYSIS_DAILY_COST_THRESHOLD` | `SPEND_ANALYSIS_DAILY_COST_THRESHOLD` | BFF & Agent | Daily aggregated spend threshold (default `0.5` / £0.50) to filter negligible rows in spend analysis. |
 | `spend_analysis_period_cost_threshold` | `vars.SPEND_ANALYSIS_PERIOD_COST_THRESHOLD` | `SPEND_ANALYSIS_PERIOD_COST_THRESHOLD` | BFF & Agent | MTD/30-day aggregated spend threshold (default `2.0` / £2.00) to filter negligible rows in spend analysis. |

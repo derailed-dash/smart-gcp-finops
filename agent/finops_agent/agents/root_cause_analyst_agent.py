@@ -89,8 +89,8 @@ root_cause_analyst = Agent(
         use_interactions_api=False,
     ),
     generate_content_config=build_thinking_generate_content_config(
-        settings.model_thinking_level,
-        default=types.ThinkingLevel.MEDIUM,
+        settings.root_cause_thinking_level,
+        default=types.ThinkingLevel.HIGH,
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + ROOT_CAUSE_ANALYST_INSTRUCTION,
     tools=[

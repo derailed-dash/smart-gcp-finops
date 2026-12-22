@@ -57,6 +57,8 @@ def test_subagent_prompts_have_no_unresolved_placeholders():
 def test_subagents_have_correct_modes_and_interactions_config():
     """Verify agents use Interactions API, externalised thinking levels, and implicit caching only."""
     from finops_agent.agent import app
+    from finops_agent.client import resolve_thinking_level
+    from finops_agent.config import settings
     from google.genai import types
 
     subagents_dict = {sa.name: sa for sa in root_agent.sub_agents}
@@ -75,9 +77,10 @@ def test_subagents_have_correct_modes_and_interactions_config():
     # and False on mode="task" subagents due to an upstream google-adk 2.17.1 bug
     # where _get_current_turn_contents() drops tool responses inside isolation_scope.
     assert root_agent.model.use_interactions_api is True
-    assert (
-        root_agent.generate_content_config.thinking_config.thinking_level
-        == types.ThinkingLevel.MINIMAL
+    assert root_agent.generate_content_config.thinking_config.thinking_level == (
+        resolve_thinking_level(
+            settings.root_agent_thinking_level, default=types.ThinkingLevel.MINIMAL
+        )
     )
 
     reasoning_agents = {"billing_explorer", "infrastructure_auditor", "root_cause_analyst"}
@@ -90,7 +93,17 @@ def test_subagents_have_correct_modes_and_interactions_config():
             f"Subagent {name} must have use_interactions_api={expected_interactions}"
         )
         expected_level = (
-            types.ThinkingLevel.MEDIUM if name in reasoning_agents else types.ThinkingLevel.LOW
+            resolve_thinking_level(
+                settings.root_cause_thinking_level, default=types.ThinkingLevel.HIGH
+            )
+            if name == "root_cause_analyst"
+            else resolve_thinking_level(
+                settings.model_thinking_level, default=types.ThinkingLevel.MEDIUM
+            )
+            if name in reasoning_agents
+            else resolve_thinking_level(
+                settings.fast_model_thinking_level, default=types.ThinkingLevel.LOW
+            )
         )
         assert name in reasoning_agents | fast_agents
         assert sa.generate_content_config is not None

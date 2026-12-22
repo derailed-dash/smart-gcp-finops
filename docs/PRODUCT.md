@@ -13,7 +13,7 @@ status: "stable"
 
 ## 1. Product Goals
 
-*   **Orchestration**: Leverage Google Agent Development Kit (ADK `2.17+`) with hybrid model routing (`gemini-4-neon` at `MEDIUM` thinking for analytical subagents; `gemini-helium` at `LOW` thinking for the coordinator, `CloudAdvisor`, `KnowledgeAssistant`, and semantic caching) and the Gemini Interactions API.
+*   **Orchestration**: Leverage Google Agent Development Kit (ADK `2.17+`) with tiered `gemini-helium` routing (`MINIMAL` thinking for `FinOpsCoordinator`, `CloudAdvisor`, `KnowledgeAssistant`, and semantic caching; `MEDIUM` thinking for `BillingExplorer` and `InfrastructureAuditor`; `HIGH` thinking for `RootCauseAnalyst` forensics) and the Gemini Interactions API.
 *   **Billing Auditing**: Query and aggregate billing datasets hosted in BigQuery (GCP Standard and Resource-level billing exports) using a single shared KPI calculation model for calendar MTD spend, end-of-month forecast, and statistical anomaly detection.
 *   **Infrastructure Auditing**: Integrate with Google Cloud Asset Inventory (CAI) to audit live resource states and track configuration history.
 *   **Active Optimisation**: Query the GA Cloud Recommender API v1 (`get_cloud_recommendations`) as the primary source for live rightsizing/CUD/idle-resource recommendations, keeping Gemini Cloud Assist MCP (`optimize_costs`, `investigate_issue`) for optional enrichment and operational anomaly diagnosis (with transparent Private Preview / `403` fallback guidance).
