@@ -56,4 +56,4 @@ Use the active MCP servers and skills rather than relying on pre-training:
 
 ## Blog
 
-FinSavant blog drafts and journey notes live in the separate `blogs-and-whitepapers` repository (rather than inside this codebase) so PR code reviews stay focused and lean. Draft in Dazbo's style — subtle, practical, and experience-led.
+FinSavant blog drafts and journey notes live in the separate, private sibling repository at `../blogs-and-whitepapers/articles/finsavant-blog-series/` (rather than inside this codebase) so PR code reviews stay focused and lean. Because `blogs-and-whitepapers` is private, external clones of this repo will not have access to it, though it provides useful context if locally available. Draft in Dazbo's style — subtle, practical, and experience-led.
