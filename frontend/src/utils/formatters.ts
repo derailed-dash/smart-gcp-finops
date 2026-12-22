@@ -21,7 +21,7 @@ export function formatUnsignedCurrency(value: number, symbol: string, decimals =
   const rounded = Number(value.toFixed(decimals))
   const sign = rounded < 0 ? '-' : ''
   const formatted = Math.abs(rounded).toLocaleString(undefined, {
-    minimumFractionDigits: 0,
+    minimumFractionDigits: Number.isInteger(rounded) ? 0 : decimals,
     maximumFractionDigits: decimals,
   })
   return `${sign}${symbol}${formatted}`
