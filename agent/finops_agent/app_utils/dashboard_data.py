@@ -466,38 +466,34 @@ def get_actual_dashboard_metrics(
             logger.error(f"Error querying explorer data: {e}")
 
     # 6. Compute AI Share, Serverless Share, combined Share, and Biggest Mover (DoD with MoM fallback)
-    total_explorer_spend = sum(float(row["cost"]) for row in explorer)
-    ai_spend = max(
-        0.0,
-        sum(float(row["cost"]) for row in explorer if _is_ai_service(str(row["service"]))),
-    )
-    serverless_spend = max(
-        0.0,
-        sum(float(row["cost"]) for row in explorer if _is_serverless_service(str(row["service"]))),
-    )
-    ai_share_pct = (
-        min(100.0, round((ai_spend / total_explorer_spend) * 100.0, 1))
-        if total_explorer_spend > 0
-        else 0.0
-    )
-    serverless_share_pct = (
-        min(100.0, round((serverless_spend / total_explorer_spend) * 100.0, 1))
-        if total_explorer_spend > 0
-        else 0.0
-    )
-    ai_serverless_spend = max(
-        0.0,
-        sum(
-            float(row["cost"])
-            for row in explorer
-            if _is_ai_or_serverless_service(str(row["service"]))
-        ),
-    )
-    ai_serverless_share_pct = (
-        min(100.0, round((ai_serverless_spend / total_explorer_spend) * 100.0, 1))
-        if total_explorer_spend > 0
-        else 0.0
-    )
+    total_explorer_spend = 0.0
+    raw_ai_spend = 0.0
+    raw_serverless_spend = 0.0
+    raw_ai_serverless_spend = 0.0
+    for row in explorer:
+        row_cost = float(row["cost"])
+        srv_name = str(row["service"])
+        total_explorer_spend += row_cost
+        is_ai = _is_ai_service(srv_name)
+        is_serverless = _is_serverless_service(srv_name)
+        if is_ai:
+            raw_ai_spend += row_cost
+        if is_serverless:
+            raw_serverless_spend += row_cost
+        if is_ai or is_serverless:
+            raw_ai_serverless_spend += row_cost
+
+    def _share_pct(part: float) -> float:
+        if total_explorer_spend <= 0:
+            return 0.0
+        return min(100.0, round((part / total_explorer_spend) * 100.0, 1))
+
+    ai_spend = max(0.0, raw_ai_spend)
+    serverless_spend = max(0.0, raw_serverless_spend)
+    ai_serverless_spend = max(0.0, raw_ai_serverless_spend)
+    ai_share_pct = _share_pct(ai_spend)
+    serverless_share_pct = _share_pct(serverless_spend)
+    ai_serverless_share_pct = _share_pct(ai_serverless_spend)
 
     biggest_mover: dict[str, Any] | None = None
     today_utc_str = now.strftime("%Y-%m-%d")

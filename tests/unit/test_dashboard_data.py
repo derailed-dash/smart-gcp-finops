@@ -399,6 +399,16 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
     assert metrics["biggestMover"]["direction"] == "up"
     assert metrics["biggestMover"]["window"] == "DoD"
 
+    from finops_agent.app_utils.dashboard_data import (
+        _is_ai_service,
+        _is_serverless_service,
+    )
+
+    assert _is_serverless_service("App Engine") is True
+    assert _is_serverless_service("Cloud Run Functions") is True
+    assert _is_serverless_service("Cloud Pub/Sub") is True
+    assert _is_ai_service("App Engine") is False
+
 
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
 def test_get_actual_dashboard_metrics_mom_fallback_uses_true_currency_delta(mock_get_bq_client):

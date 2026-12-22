@@ -1688,7 +1688,7 @@ export default function App() {
                     </div>
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
                       {dashboardRenderData.biggestMover
-                        ? `${dashboardRenderData.biggestMover.window}: ${dashboardRenderData.biggestMover.service} (${formatSignedCurrency(Number(dashboardRenderData.biggestMover.delta), currencySymbol)})`
+                        ? `Top mover overall (${dashboardRenderData.biggestMover.window}): ${dashboardRenderData.biggestMover.service} (${formatSignedCurrency(Number(dashboardRenderData.biggestMover.delta), currencySymbol)})`
                         : 'Gemini & Agent Platform'}
                     </div>
                   </div>
@@ -1700,13 +1700,13 @@ export default function App() {
                     aria-label="Break down Serverless and Cloud Run spend"
                     onClick={() => {
                       if (!isStreaming) {
-                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.");
+                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, deployments, and idle capacity.");
                       }
                     }}
                     onKeyDown={e => {
                       if ((e.key === 'Enter' || e.key === ' ') && !isStreaming) {
                         e.preventDefault();
-                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.");
+                        handleSendMessage("Break down our Cloud Run and Serverless spend over the last 7 days by revision, deployments, and idle capacity.");
                       }
                     }}
                     title="Click to break down Cloud Run & Serverless spend"
@@ -1717,7 +1717,7 @@ export default function App() {
                       {formatUnsignedCurrency(Number(dashboardRenderData.serverlessSpend ?? 0), currencySymbol)} MTD
                     </div>
                     <div style={{ color: 'var(--color-text-muted)', fontSize: '11px', marginTop: '4px' }}>
-                      Cloud Run, Functions &amp; Pub/Sub
+                      Cloud Run, Functions, App Engine &amp; Pub/Sub
                     </div>
                   </div>
                 </div>
