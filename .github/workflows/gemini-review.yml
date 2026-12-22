@@ -71,3 +71,4 @@ jobs:
           persona: 'dazbo'
           language: 'English (UK)'
           include_comment_history: 'true'
+          context_mode: 'dynamic'

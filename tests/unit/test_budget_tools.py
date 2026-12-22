@@ -253,3 +253,90 @@ def test_budget_status_resolves_project_number_from_bigquery_without_crm():
     assert res["budgets"][0]["status"] == "BREACHED"
     assert built_services == ["billingbudgets"]
     assert res["api_notes"] == []
+
+
+def test_budget_status_currency_fallback_malformed_rules_and_bq_refresh_bucket():
+    """Verify default_currency fallback, malformed thresholdPercent guards, and BQ cache buckets."""
+    budgets_payload = {
+        "budgets": [
+            {
+                "displayName": "usd-last-period",
+                "budgetFilter": {"projects": ["projects/333333"]},
+                "amount": {"lastPeriodAmount": {}},
+                "thresholdRules": [],
+            },
+            {
+                "displayName": "malformed-thresholds-zero-spend",
+                "budgetFilter": {
+                    "projects": ["projects/333333"],
+                    "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+                },
+                "amount": {"specifiedAmount": {"units": "100"}},
+                "thresholdRules": [
+                    "not-a-dict",
+                    {},
+                    {"thresholdPercent": None},
+                    {"thresholdPercent": True},
+                    {"thresholdPercent": 0},
+                    {"thresholdPercent": -0.5},
+                    {"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"},
+                ],
+            },
+        ]
+    }
+    mock_budgets_api = MagicMock()
+    mock_budgets_api.billingAccounts().budgets().list.return_value.execute.return_value = (
+        budgets_payload
+    )
+
+    bq_rows = [
+        {
+            "project_id": "proj-usd",
+            "project_number": "333333",
+            "currency": "USD",
+            "gross_mtd": 0.0,
+            "net_mtd": 0.0,
+        },
+    ]
+
+    ctx = MagicMock()
+    ctx.state = {"allowed_projects": ["proj-usd"]}
+    ctx.session = MagicMock(id="sess-42")
+    ctx.user_id = "user-42"
+
+    with (
+        patch("finops_agent.app_utils.budget_tools.settings") as mock_settings,
+        patch(
+            "finops_agent.app_utils.budget_tools.google.auth.default",
+            return_value=(MagicMock(), "proj-usd"),
+        ),
+        patch(
+            "finops_agent.app_utils.budget_tools.build_google_api_client",
+            return_value=mock_budgets_api,
+        ),
+        patch(
+            "finops_agent.app_utils.budget_tools.execute_cached_bigquery_sql",
+            return_value=bq_rows,
+        ) as mock_bq,
+    ):
+        mock_settings.google_cloud_billing_account = "012345-6789AB-CDEF01"
+        res = get_budget_status_and_alerts(tool_context=ctx)
+
+        assert res["status"] == "ok"
+        by_name = {b["display_name"]: b for b in res["budgets"]}
+        assert by_name["usd-last-period"]["currency"] == "USD"
+        malformed_b = by_name["malformed-thresholds-zero-spend"]
+        assert malformed_b["currency"] == "USD"
+        assert malformed_b["status"] == "OK"
+        assert malformed_b["breached_thresholds"] == []
+
+        first_session_id = mock_bq.call_args.kwargs["tool_context"].session.id
+        assert first_session_id.startswith("sess-42-budget-t")
+        assert "-r" not in first_session_id
+
+        ctx.state["_force_refresh"] = True
+        get_budget_status_and_alerts(tool_context=ctx)
+        second_session_id = mock_bq.call_args.kwargs["tool_context"].session.id
+        assert second_session_id.startswith("sess-42-budget-t")
+        assert "-r" in second_session_id
+        assert second_session_id != first_session_id

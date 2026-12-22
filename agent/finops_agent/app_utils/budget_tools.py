@@ -26,6 +26,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import google.auth
@@ -75,11 +76,11 @@ def _parse_budget_amount(budget: dict[str, Any]) -> tuple[float | None, str, str
         spec = amount_obj["specifiedAmount"]
         units = float(spec.get("units") or 0)
         nanos = float(spec.get("nanos") or 0) / 1_000_000_000.0
-        currency = str(spec.get("currencyCode") or "GBP")
+        currency = str(spec.get("currencyCode") or "")
         return round(units + nanos, 2), currency, "specified"
     if "lastPeriodAmount" in amount_obj:
-        return None, "GBP", "last_period"
-    return None, "GBP", "unknown"
+        return None, "", "last_period"
+    return None, "", "unknown"
 
 
 def _clamp_spend(val: float) -> float:
@@ -149,7 +150,12 @@ def _evaluate_budget_thresholds(
     breached_thresholds: list[dict[str, Any]] = []
     projected_breaches: list[dict[str, Any]] = []
     for rule in rules:
-        pct = float(rule.get("thresholdPercent") or 0.0) * 100.0
+        if not isinstance(rule, dict):
+            continue
+        raw_pct = rule.get("thresholdPercent")
+        if not isinstance(raw_pct, (int, float)) or isinstance(raw_pct, bool) or raw_pct <= 0:
+            continue
+        pct = float(raw_pct) * 100.0
         basis = str(rule.get("spendBasis") or "CURRENT_SPEND").upper()
         rule_info = {"threshold_pct": round(pct, 1), "spend_basis": basis}
         if basis == "FORECASTED_SPEND":
@@ -314,7 +320,15 @@ WHERE export_time >= TIMESTAMP('{month_start}')
   {proj_filter_sql}
 GROUP BY 1;
 """
-    bq_rows = execute_cached_bigquery_sql(sql=mtd_sql, tool_context=tool_context)
+    ttl_bucket = int(now_ts // BUDGET_STATUS_TTL_SECONDS)
+    base_session_id = getattr(getattr(tool_context, "session", None), "id", "default")
+    refresh_suffix = f"-r{time.monotonic_ns()}" if force_refresh else ""
+    bq_ctx: Any = SimpleNamespace(
+        state=state,
+        session=SimpleNamespace(id=f"{base_session_id}-budget-t{ttl_bucket}{refresh_suffix}"),
+        user_id=getattr(tool_context, "user_id", None),
+    )
+    bq_rows = execute_cached_bigquery_sql(sql=mtd_sql, tool_context=bq_ctx)
     project_spend: dict[str, tuple[float, float]] = {}
     num_to_id: dict[str, str] = {}
     default_currency = "GBP"

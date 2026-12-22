@@ -602,6 +602,11 @@ async def test_before_model_bypass_deterministic_inbound_fastpath():
         )
         is None
     )
+    assert _match_deterministic_inbound_route("Audit my budget alert setup and API keys") is None
+    assert (
+        _match_deterministic_inbound_route("What budget alerts have triggered recently?")
+        == "billing_explorer"
+    )
 
     # Empty/whitespace consolidated subagent results must NOT fall through and re-dispatch
     empty_consolidated_ev = MagicMock()

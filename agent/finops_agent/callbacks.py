@@ -508,11 +508,32 @@ _MULTI_DOMAIN_AUDIT_MARKERS: tuple[str, ...] = (
     "complete environment analysis",
 )
 
+_BUDGET_STATUS_PHRASES: tuple[str, ...] = (
+    "budget alert",
+    "budget alerts",
+    "budget status",
+    "breached budget",
+    "exceeded budget",
+)
+
+_BUDGET_AUDIT_EXCLUSIONS: tuple[str, ...] = (
+    "audit",
+    "guardrail",
+    "api key",
+    "quota",
+    "setup",
+    "configure",
+)
+
 
 def _match_deterministic_inbound_route(query: str) -> str | None:
     """Return a target subagent name for unambiguous 1-click UI prompts, or None to use LLM routing."""
     normalised = " ".join((query or "").strip().lower().split())
     if not normalised or any(marker in normalised for marker in _MULTI_DOMAIN_AUDIT_MARKERS):
+        return None
+    if any(phrase in normalised for phrase in _BUDGET_STATUS_PHRASES) and any(
+        excl in normalised for excl in _BUDGET_AUDIT_EXCLUSIONS
+    ):
         return None
     matched_agents = {
         target_agent
