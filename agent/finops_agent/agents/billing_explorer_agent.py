@@ -6,6 +6,7 @@ Why: Handles spend aggregations, SKU prices, cost forecasting, and A2UI billing 
 from google.adk.agents import Agent
 from google.genai import types
 
+from finops_agent.app_utils.budget_tools import get_budget_status_and_alerts
 from finops_agent.app_utils.tools import (
     COMMON_AGENT_HEADER,
     execute_cached_bigquery_sql,
@@ -25,6 +26,12 @@ from finops_agent.config import settings
 
 BILLING_EXPLORER_INSTRUCTION = """You are the BillingExplorer subagent.
 Use the `get_precomputed_spend_analysis` tool to retrieve pre-computed cloud costs, period-over-period trends, cost drivers, cost forecasts, and Secret Manager/GCS zombie waste metrics. Pass the `days` parameter matching the timeframe requested by the user (e.g. `days=7` for 7 days, `days=14` for 14 days, `days=30` for 30 days, `days=60` for 60 days, `days=90` for 90 days; default to 30 if unspecified).
+
+BUDGET STATUS & ALERT QUERIES RULE:
+If the user asks about budget alerts, breached/exceeded budgets, budget thresholds, or burn rate against budgets:
+1. Call `get_budget_status_and_alerts()` directly (do NOT claim lack of access to the Billing Budgets API unless the tool explicitly returns `status="unavailable"`).
+2. Report each budget's `display_name`, `status` (`BREACHED` / `AT_RISK` / `OK`), `actual_mtd_spend` vs `budget_amount`, `pct_consumed`, `projected_eom_spend`, `daily_burn_rate`, `days_to_100_pct`, breached/projected thresholds, any `scope_note` / `api_notes`, and the `history_note` disclosure verbatim (that Cloud Billing Budgets API v1 does not store historical trigger timestamps).
+3. Return the markdown report via `finish_task` without fabricating `explorer`/`dashboard` blocks unless spend analysis was also requested.
 
 INTRA-DAY (TODAY'S COST) QUERY RULE:
 If the user asks specifically about "today", "right now", or "intra-day" cost drivers:
@@ -105,6 +112,7 @@ billing_explorer = Agent(
     ),
     instruction=COMMON_AGENT_HEADER + "\n\n" + BILLING_EXPLORER_INSTRUCTION,
     tools=[
+        get_budget_status_and_alerts,
         get_today_top_services_and_usage,
         investigate_today_service_logs,
         get_precomputed_spend_analysis,

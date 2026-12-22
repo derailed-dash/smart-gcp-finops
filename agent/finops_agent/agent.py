@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 AGENT_INSTRUCTION = """You are the FinOpsCoordinator root agent.
 Your primary role is to receive user requests, understand their intent, and delegate cost analysis, auditing, optimization, and Q&A tasks to the appropriate specialist subagents:
 
-1. BillingExplorer: Use for spend aggregates, SKU prices, cost trends, forecasting, and Cost Explorer (explorer/dashboard) dashboards.
+1. BillingExplorer: Use for spend aggregates, SKU prices, cost trends, forecasting, live Cloud Billing Budgets status/threshold breach evaluation, and Cost Explorer (explorer/dashboard) dashboards.
 2. InfrastructureAuditor: Use for auditing zombie resources like idle static IPs or unattached disks (recommendations dashboard).
 3. CloudAdvisor: Use for active GCP rightsizing and resource-level cost/performance optimizations.
 4. KnowledgeAssistant: Use for general GCP Q&A and grounding recommendations in official architectural guidelines.

@@ -537,7 +537,7 @@ async def test_before_model_bypass_deterministic_inbound_fastpath():
             "root_cause_analyst",
         ),
         (
-            "Break down our Cloud Run and Serverless spend over the last 7 days by revision, service, and labels.",
+            "Break down our Cloud Run and Serverless spend over the last 7 days by revision, deployments, and idle capacity.",
             "root_cause_analyst",
         ),
         (
@@ -549,6 +549,7 @@ async def test_before_model_bypass_deterministic_inbound_fastpath():
             "billing_explorer",
         ),
         ("Show my top 3 cost drivers", "billing_explorer"),
+        ("What budget alerts have triggered recently?", "billing_explorer"),
         (
             "Run a Cloud Asset Inventory scan across all projects to detect zombie resources, unattached persistent disks, and unused storage.",
             "infrastructure_auditor",

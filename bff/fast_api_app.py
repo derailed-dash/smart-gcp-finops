@@ -364,6 +364,7 @@ TOOL_FRIENDLY_NAMES: dict[str, str] = {
     "knowledge_assistant": "Knowledge Assistant",
     "get_today_top_services_and_usage": "Discovering Today's Active Services",
     "investigate_today_service_logs": "Auditing Today's Service Logs",
+    "get_budget_status_and_alerts": "Evaluating Cloud Billing Budgets & Alerts",
     "get_precomputed_spend_analysis": "Analysing Spend and Cost Trends",
     "get_spike_forensics": "Running SKU & Hourly Spend Forensics",
     "get_ai_spend_forensics": "Analysing Gemini & AI Token Forensics",
