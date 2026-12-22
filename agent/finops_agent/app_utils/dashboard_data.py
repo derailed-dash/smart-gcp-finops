@@ -85,8 +85,8 @@ def count_statistical_anomalies(daily_totals: Sequence[float]) -> int:
     return sum(1 for total in daily_totals if total > threshold)
 
 
-def _is_ai_or_serverless_service(service_name: str) -> bool:
-    """Returns True when a GCP billing service belongs to AI/Gemini or Serverless."""
+def _is_ai_service(service_name: str) -> bool:
+    """Returns True when a GCP billing service belongs to AI/Gemini."""
     lowered = (service_name or "").strip().lower()
     return any(
         token in lowered
@@ -96,6 +96,16 @@ def _is_ai_or_serverless_service(service_name: str) -> bool:
             "generative",
             "ai platform",
             "agent platform",
+        )
+    )
+
+
+def _is_serverless_service(service_name: str) -> bool:
+    """Returns True when a GCP billing service belongs to Serverless."""
+    lowered = (service_name or "").strip().lower()
+    return any(
+        token in lowered
+        for token in (
             "cloud run",
             "cloud functions",
             "run functions",
@@ -103,6 +113,11 @@ def _is_ai_or_serverless_service(service_name: str) -> bool:
             "pub/sub",
         )
     )
+
+
+def _is_ai_or_serverless_service(service_name: str) -> bool:
+    """Returns True when a GCP billing service belongs to AI/Gemini or Serverless."""
+    return _is_ai_service(service_name) or _is_serverless_service(service_name)
 
 
 def _pick_biggest_mover(
@@ -162,6 +177,10 @@ def get_actual_dashboard_metrics(
         "forecastLabel": "Projected end-of-month",
         "anomaliesCount": 0,
         "zombieWaste": 0.0,
+        "aiSpend": 0.0,
+        "aiSharePct": 0.0,
+        "serverlessSpend": 0.0,
+        "serverlessSharePct": 0.0,
         "aiServerlessSpend": 0.0,
         "aiServerlessSharePct": 0.0,
         "biggestMover": None,
@@ -446,16 +465,35 @@ def get_actual_dashboard_metrics(
         except Exception as e:
             logger.error(f"Error querying explorer data: {e}")
 
-    # 6. Compute AI & Serverless Share and Biggest Mover (DoD with MoM fallback)
-    total_explorer_spend = sum(float(row["cost"]) for row in explorer)
-    ai_serverless_spend = sum(
-        float(row["cost"]) for row in explorer if _is_ai_or_serverless_service(str(row["service"]))
-    )
-    ai_serverless_share_pct = (
-        round((ai_serverless_spend / total_explorer_spend) * 100.0, 1)
-        if total_explorer_spend > 0
-        else 0.0
-    )
+    # 6. Compute AI Share, Serverless Share, combined Share, and Biggest Mover (DoD with MoM fallback)
+    total_explorer_spend = 0.0
+    raw_ai_spend = 0.0
+    raw_serverless_spend = 0.0
+    raw_ai_serverless_spend = 0.0
+    for row in explorer:
+        row_cost = float(row["cost"])
+        srv_name = str(row["service"])
+        total_explorer_spend += row_cost
+        is_ai = _is_ai_service(srv_name)
+        is_serverless = _is_serverless_service(srv_name)
+        if is_ai:
+            raw_ai_spend += row_cost
+        if is_serverless:
+            raw_serverless_spend += row_cost
+        if is_ai or is_serverless:
+            raw_ai_serverless_spend += row_cost
+
+    def _share_pct(part: float) -> float:
+        if total_explorer_spend <= 0:
+            return 0.0
+        return min(100.0, round((part / total_explorer_spend) * 100.0, 1))
+
+    ai_spend = max(0.0, raw_ai_spend)
+    serverless_spend = max(0.0, raw_serverless_spend)
+    ai_serverless_spend = max(0.0, raw_ai_serverless_spend)
+    ai_share_pct = _share_pct(ai_spend)
+    serverless_share_pct = _share_pct(serverless_spend)
+    ai_serverless_share_pct = _share_pct(ai_serverless_spend)
 
     biggest_mover: dict[str, Any] | None = None
     today_utc_str = now.strftime("%Y-%m-%d")
@@ -498,6 +536,10 @@ def get_actual_dashboard_metrics(
         "forecastLabel": "Projected end-of-month",
         "anomaliesCount": anomalies_count,
         "zombieWaste": zombie_waste,
+        "aiSpend": round(ai_spend, 2),
+        "aiSharePct": ai_share_pct,
+        "serverlessSpend": round(serverless_spend, 2),
+        "serverlessSharePct": serverless_share_pct,
         "aiServerlessSpend": round(ai_serverless_spend, 2),
         "aiServerlessSharePct": ai_serverless_share_pct,
         "biggestMover": biggest_mover,

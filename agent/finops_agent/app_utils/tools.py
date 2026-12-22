@@ -162,7 +162,7 @@ def _serialise_value(val: Any) -> Any:
             return val
 
 
-def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext) -> list[dict]:
+def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext | None = None) -> list[dict]:
     """Executes a BigQuery SQL query against the billing export tables.
 
     This tool is highly optimised and uses in-memory caching to avoid redundant,
@@ -699,16 +699,24 @@ ORDER BY cost DESC;
             }
         )
 
+    clamped_mtd_spend = 0.0 if abs(mtd_spend) < 0.005 else round(mtd_spend, 2)
+    clamped_mtd_net = (
+        0.0 if (mtd_net_spend < 0 or abs(mtd_net_spend) < 0.005) else round(mtd_net_spend, 2)
+    )
+    clamped_forecast = 0.0 if (forecast < 0 or abs(forecast) < 0.005) else round(forecast, 2)
+    if basis == "net" and clamped_mtd_spend < 0:
+        clamped_mtd_spend = 0.0
+
     result = {
         "currency": currency,
         "costBasis": basis,
-        "mtdSpend": round(mtd_spend, 2),
+        "mtdSpend": clamped_mtd_spend,
         "mtdGrossSpend": round(mtd_gross_spend, 2),
-        "mtdNetSpend": round(mtd_net_spend, 2),
+        "mtdNetSpend": clamped_mtd_net,
         "creditsTotal": round(credits_total, 2),
         "periodSpend": round(period_spend, 2),
         "mtdChange": round(mtd_change, 1),
-        "forecast": round(forecast, 2),
+        "forecast": clamped_forecast,
         "forecastLabel": forecast_label,
         "anomaliesCount": anomalies_count,
         "zombieWaste": round(zombie_waste, 2),

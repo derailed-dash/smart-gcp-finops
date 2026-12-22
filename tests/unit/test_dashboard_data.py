@@ -387,6 +387,10 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
     mock_client.query.side_effect = query_side_effect
 
     metrics = get_actual_dashboard_metrics(cost_basis="gross")
+    assert metrics["aiSpend"] == 60.0
+    assert metrics["aiSharePct"] == 60.0
+    assert metrics["serverlessSpend"] == 15.0
+    assert metrics["serverlessSharePct"] == 15.0
     assert metrics["aiServerlessSpend"] == 75.0
     assert metrics["aiServerlessSharePct"] == 75.0
     assert metrics["biggestMover"] is not None
@@ -394,6 +398,16 @@ def test_get_actual_dashboard_metrics_computes_ai_serverless_share_and_biggest_m
     assert metrics["biggestMover"]["delta"] == 13.5
     assert metrics["biggestMover"]["direction"] == "up"
     assert metrics["biggestMover"]["window"] == "DoD"
+
+    from finops_agent.app_utils.dashboard_data import (
+        _is_ai_service,
+        _is_serverless_service,
+    )
+
+    assert _is_serverless_service("App Engine") is True
+    assert _is_serverless_service("Cloud Run Functions") is True
+    assert _is_serverless_service("Cloud Pub/Sub") is True
+    assert _is_ai_service("App Engine") is False
 
 
 @patch("finops_agent.app_utils.dashboard_data._get_bq_client")
