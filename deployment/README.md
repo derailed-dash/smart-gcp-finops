@@ -127,6 +127,12 @@ This project uses a **centralized Terraform orchestration model**. All environme
 
 - **`terraform/` (Root)**: The "Global Orchestrator". This manages infrastructure for **both** Prod and Staging environments. It ensures that the CI/CD Service Account has the necessary orchestrated permissions across projects and automatically configures GitHub OIDC.
 
+> [!NOTE]
+> **`agent/agents-cli-manifest.yaml` is not used by Terraform**:
+> Although [agent/agents-cli-manifest.yaml](../agent/agents-cli-manifest.yaml) exists from the initial `agents-cli` scaffolding, **Terraform never reads it** — all infrastructure, regions, and runtime configs are driven by `deployment/terraform/vars/env.tfvars` and `agent/.env`. The CI/CD workflows and `Makefile` also explicitly override its deployment flags (`--deployment-target`, `--region`, `--service-name`).
+>
+> Keep the file in place only because `uvx google-agents-cli` walks up the directory tree looking for it to locate the project root and read `agent_directory: "finops_agent"`. Its values are kept aligned with Terraform purely to avoid confusion.
+
 ### GitHub Actions Integration
 
 The integration leverages **OpenID Connect (OIDC)** via Google Cloud Workload Identity Federation (WIF). This enables keyless authentication, completely eliminating the need to store long-lived, high-privilege service account keys (JSON) as GitHub secrets.
