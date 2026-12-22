@@ -190,7 +190,7 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext | None = Non
 
         # Fallback to user_id check
         if allowed_projects is None:
-            user_email = tool_context.user_id
+            user_email = getattr(tool_context, "user_id", None)
             if user_email and not isinstance(user_email, MagicMock):
                 allowed_projects = get_cached_user_accessible_projects(user_email)
                 if state is not None and not isinstance(state, MagicMock):
@@ -317,11 +317,8 @@ def execute_cached_bigquery_sql(sql: str, tool_context: ToolContext | None = Non
         normalised_sql = re.sub(r"\s+", " ", sql).strip()
 
         # Check bounded LRU in-memory query cache
-        session_id = (
-            tool_context.session.id
-            if (tool_context.session and tool_context.session.id)
-            else "default"
-        )
+        session = getattr(tool_context, "session", None)
+        session_id = session.id if (session and getattr(session, "id", None)) else "default"
         with _IN_MEMORY_BQ_CACHE_LOCK:
             if session_id in _IN_MEMORY_BQ_CACHE:
                 bq_cache = _IN_MEMORY_BQ_CACHE.pop(session_id)

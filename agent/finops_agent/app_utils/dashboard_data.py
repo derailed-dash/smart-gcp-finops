@@ -343,7 +343,10 @@ def get_actual_dashboard_metrics(
                     logger.error(f"Error querying telemetry elapsed days for forecast: {e}")
 
             forecast = round(max(0.0, (mtd_spend / elapsed_days) * days_in_month), 2)
-            mtd_spend = 0.0 if abs(mtd_spend) < 0.005 else round(mtd_spend, 2)
+            if basis == "net" and mtd_spend < 0:
+                mtd_spend = 0.0
+            else:
+                mtd_spend = 0.0 if abs(mtd_spend) < 0.005 else round(mtd_spend, 2)
         except Exception as e:
             logger.error(f"Error querying monthly costs: {e}")
 
@@ -529,7 +532,9 @@ def get_actual_dashboard_metrics(
         "costBasis": basis,
         "mtdSpend": mtd_spend,
         "mtdGrossSpend": round(mtd_gross_spend, 2),
-        "mtdNetSpend": 0.0 if abs(mtd_net_spend) < 0.005 else round(mtd_net_spend, 2),
+        "mtdNetSpend": (
+            0.0 if (mtd_net_spend < 0 or abs(mtd_net_spend) < 0.005) else round(mtd_net_spend, 2)
+        ),
         "creditsTotal": round(mtd_net_spend - mtd_gross_spend, 2),
         "mtdChange": mtd_change,
         "forecast": forecast,

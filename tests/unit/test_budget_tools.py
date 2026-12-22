@@ -100,8 +100,30 @@ def test_budget_status_evaluates_breaches_credits_scoping_and_cache():
         return mock_budgets_api if service == "billingbudgets" else mock_crm_api
 
     bq_rows = [
-        {"project_id": "proj-a", "currency": "GBP", "gross_mtd": 85.0, "net_mtd": 40.0},
-        {"project_id": "proj-other", "currency": "GBP", "gross_mtd": 500.0, "net_mtd": 500.0},
+        {
+            "project_id": "proj-a",
+            "service_id": "C7E2-9256-1C43",
+            "currency": "GBP",
+            "gross_mtd": 85.0,
+            "credit_amount": 0.0,
+            "credit_type": None,
+        },
+        {
+            "project_id": "proj-a",
+            "service_id": "C7E2-9256-1C43",
+            "currency": "GBP",
+            "gross_mtd": 0.0,
+            "credit_amount": -45.0,
+            "credit_type": "PROMOTION",
+        },
+        {
+            "project_id": "proj-other",
+            "service_id": "C7E2-9256-1C43",
+            "currency": "GBP",
+            "gross_mtd": 500.0,
+            "credit_amount": 0.0,
+            "credit_type": None,
+        },
     ]
 
     ctx = MagicMock()
@@ -130,17 +152,18 @@ def test_budget_status_evaluates_breaches_credits_scoping_and_cache():
         by_name = {b["display_name"]: b for b in res["budgets"]}
         assert "other-tenant-budget" not in by_name
 
-        # Non-monthly & partial multi-project disclosures
+        # Non-monthly & partial multi-project disclosures (clean grammar)
         q_b = by_name["quarterly-shared-budget"]
         assert "QUARTER" in q_b["scope_note"]
-        assert "spans 2 projects" in q_b["scope_note"]
+        assert "Spans 2 projects" in q_b["scope_note"]
+        assert "Budget is spans" not in q_b["scope_note"]
 
         # Gross service-filtered budget: 85 / 100 = 85% -> BREACHED (>=50% actual)
         gross_b = by_name["proj-a-ai-gross"]
         assert gross_b["status"] == "BREACHED"
         assert gross_b["actual_mtd_spend"] == 85.0
         assert gross_b["pct_consumed"] == 85.0
-        assert "service-filtered" in gross_b["scope_note"]
+        assert "Filtered to service(s): C7E2-9256-1C43" in gross_b["scope_note"]
         assert gross_b["days_to_100_pct"] is not None
 
         # Net budget: 40 / 100 = 40% (below 50% actual)
@@ -219,9 +242,11 @@ def test_budget_status_resolves_project_number_from_bigquery_without_crm():
         {
             "project_id": "org-proj-a",
             "project_number": "222222",
+            "service_id": "C7E2-9256-1C43",
             "currency": "GBP",
             "gross_mtd": 60.0,
-            "net_mtd": 20.0,
+            "credit_amount": 0.0,
+            "credit_type": None,
         },
     ]
 
@@ -293,9 +318,11 @@ def test_budget_status_currency_fallback_malformed_rules_and_bq_refresh_bucket()
         {
             "project_id": "proj-usd",
             "project_number": "333333",
+            "service_id": "C7E2-9256-1C43",
             "currency": "USD",
             "gross_mtd": 0.0,
-            "net_mtd": 0.0,
+            "credit_amount": 0.0,
+            "credit_type": None,
         },
     ]
 
@@ -340,3 +367,115 @@ def test_budget_status_currency_fallback_malformed_rules_and_bq_refresh_bucket()
         assert second_session_id.startswith("sess-42-budget-t")
         assert "-r" in second_session_id
         assert second_session_id != first_session_id
+
+
+def test_budget_status_filters_services_and_specified_credits_accurately():
+    """Verify service.id filtering and INCLUDE_SPECIFIED_CREDITS (excluding PROMOTION credits)."""
+    budgets_payload = {
+        "budgets": [
+            {
+                "displayName": "gemini-api-only",
+                "budgetFilter": {
+                    "projects": ["projects/990382"],
+                    "services": ["services/AEFD-7695-64FA"],
+                    "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+                },
+                "amount": {"specifiedAmount": {"currencyCode": "GBP", "units": "20"}},
+                "thresholdRules": [{"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"}],
+            },
+            {
+                "displayName": "portfolio-specified-credits",
+                "budgetFilter": {
+                    "projects": ["projects/965324"],
+                    "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS",
+                    "creditTypes": ["DISCOUNT", "FREE_TIER"],
+                },
+                "amount": {"specifiedAmount": {"currencyCode": "GBP", "units": "10"}},
+                "thresholdRules": [{"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"}],
+            },
+            {
+                "displayName": "labels-approx-budget",
+                "budgetFilter": {
+                    "projects": ["projects/965324"],
+                    "labels": {"env": ["prod"]},
+                    "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+                },
+                "amount": {"specifiedAmount": {"currencyCode": "GBP", "units": "25"}},
+                "thresholdRules": [{"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"}],
+            },
+        ]
+    }
+    mock_budgets_api = MagicMock()
+    mock_budgets_api.billingAccounts().budgets().list.return_value.execute.return_value = (
+        budgets_payload
+    )
+
+    bq_rows = [
+        # dazbo-github-automation: £16.24 on Vertex AI (C7E2), £0 on Gemini API (AEFD)
+        {
+            "project_id": "dazbo-github-automation",
+            "project_number": "990382",
+            "service_id": "C7E2-9256-1C43",
+            "currency": "GBP",
+            "gross_mtd": 16.24,
+            "credit_amount": 0.0,
+            "credit_type": None,
+        },
+        # dazbo-portfolio: £9.36 gross, -£3.74 DISCOUNT, -£5.62 PROMOTION -> £5.62 with specified
+        {
+            "project_id": "dazbo-portfolio",
+            "project_number": "965324",
+            "service_id": "152E-C115-5142",
+            "currency": "GBP",
+            "gross_mtd": 9.36,
+            "credit_amount": 0.0,
+            "credit_type": None,
+        },
+        {
+            "project_id": "dazbo-portfolio",
+            "project_number": "965324",
+            "service_id": "152E-C115-5142",
+            "currency": "GBP",
+            "gross_mtd": 0.0,
+            "credit_amount": -3.74,
+            "credit_type": "DISCOUNT",
+        },
+        {
+            "project_id": "dazbo-portfolio",
+            "project_number": "965324",
+            "service_id": "152E-C115-5142",
+            "currency": "GBP",
+            "gross_mtd": 0.0,
+            "credit_amount": -5.62,
+            "credit_type": "PROMOTION",
+        },
+    ]
+
+    ctx = MagicMock()
+    ctx.state = {"allowed_projects": ["dazbo-github-automation", "dazbo-portfolio"]}
+
+    with (
+        patch("finops_agent.app_utils.budget_tools.settings") as mock_settings,
+        patch(
+            "finops_agent.app_utils.budget_tools.google.auth.default",
+            return_value=(MagicMock(), "dazbo-github-automation"),
+        ),
+        patch(
+            "finops_agent.app_utils.budget_tools.build_google_api_client",
+            return_value=mock_budgets_api,
+        ),
+        patch(
+            "finops_agent.app_utils.budget_tools.execute_cached_bigquery_sql",
+            return_value=bq_rows,
+        ),
+    ):
+        mock_settings.google_cloud_billing_account = "012345-6789AB-CDEF01"
+        res = get_budget_status_and_alerts(tool_context=ctx)
+
+    by_name = {b["display_name"]: b for b in res["budgets"]}
+    assert by_name["gemini-api-only"]["actual_mtd_spend"] == 0.0
+    assert by_name["gemini-api-only"]["status"] == "OK"
+    assert by_name["portfolio-specified-credits"]["actual_mtd_spend"] == 5.62
+    assert by_name["portfolio-specified-credits"]["status"] == "BREACHED"
+    assert "PROMOTION" not in by_name["portfolio-specified-credits"]["scope_note"]
+    assert "verify exact Cloud Billing scope" in by_name["labels-approx-budget"]["scope_note"]

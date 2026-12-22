@@ -777,3 +777,16 @@ def test_get_precomputed_spend_analysis_preserves_zero_net_rows(
         assert "HAVING gross_daily_cost > 0.01 OR ABS(net_daily_cost) > 0.01" in seen_sql[0]
     finally:
         ALLOWED_PROJECTS_VAR.reset(token)
+
+
+def test_execute_cached_bigquery_sql_allows_none_tool_context(mock_bq_client):
+    """Verify execute_cached_bigquery_sql works safely when tool_context is None."""
+    mock_job = MagicMock()
+    mock_job.result.return_value = []
+    mock_bq_client.query.return_value = mock_job
+    token = ALLOWED_PROJECTS_VAR.set(["proj-a"])
+    try:
+        rows = execute_cached_bigquery_sql("SELECT 1 WHERE export_time >= TIMESTAMP('2026-12-01')")
+        assert rows == []
+    finally:
+        ALLOWED_PROJECTS_VAR.reset(token)

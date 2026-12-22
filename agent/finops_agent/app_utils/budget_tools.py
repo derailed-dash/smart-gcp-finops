@@ -32,10 +32,7 @@ from typing import Any
 import google.auth
 from google.adk.tools import ToolContext
 
-from finops_agent.app_utils.billing_common import (
-    NON_USAGE_COST_TYPE_FILTER,
-    get_cost_sql_expr,
-)
+from finops_agent.app_utils.billing_common import NON_USAGE_COST_TYPE_FILTER
 from finops_agent.app_utils.cache_utils import compute_project_scope_hash
 from finops_agent.app_utils.serverless_forensics import build_google_api_client
 from finops_agent.app_utils.tools import (
@@ -300,25 +297,47 @@ def get_budget_status_and_alerts(
             "history_note": _HISTORY_NOTE,
         }
 
-    # Single lightweight BigQuery MTD spend query grouped by project (also resolves project.number
-    # to avoid org-level CRM projects().get() 403s where app_sa lacks roles/browser).
+    # Single non-fan-out BigQuery MTD query grouped by (project.id, service.id) and credit.type.
+    # Resolves project.number (avoiding org-level CRM 403s) and enables exact evaluation of
+    # budgetFilter.services and creditTypesTreatment (EXCLUDE / INCLUDE_ALL / INCLUDE_SPECIFIED).
     month_start = now_utc.strftime("%Y-%m-01")
-    gross_expr = get_cost_sql_expr("gross")
-    net_expr = get_cost_sql_expr("net")
     proj_filter_sql = f"AND project.id = '{clean_project}'" if clean_project else ""
     mtd_sql = f"""
+WITH base AS (
+  SELECT
+    project.id AS project_id,
+    project.number AS project_number,
+    service.id AS service_id,
+    currency,
+    cost,
+    credits
+  FROM `{standard_table_id}`
+  WHERE export_time >= TIMESTAMP('{month_start}')
+    AND usage_start_time >= TIMESTAMP('{month_start}')
+    AND {NON_USAGE_COST_TYPE_FILTER}
+    {proj_filter_sql}
+)
 SELECT
-  project.id AS project_id,
-  ANY_VALUE(project.number) AS project_number,
+  project_id,
+  ANY_VALUE(project_number) AS project_number,
+  service_id,
   ANY_VALUE(currency) AS currency,
-  SUM({gross_expr}) AS gross_mtd,
-  SUM({net_expr}) AS net_mtd
-FROM `{standard_table_id}`
-WHERE export_time >= TIMESTAMP('{month_start}')
-  AND usage_start_time >= TIMESTAMP('{month_start}')
-  AND {NON_USAGE_COST_TYPE_FILTER}
-  {proj_filter_sql}
-GROUP BY 1;
+  SUM(cost) AS gross_mtd,
+  0.0 AS credit_amount,
+  CAST(NULL AS STRING) AS credit_type
+FROM base
+GROUP BY project_id, service_id
+UNION ALL
+SELECT
+  b.project_id,
+  ANY_VALUE(b.project_number) AS project_number,
+  b.service_id,
+  ANY_VALUE(b.currency) AS currency,
+  0.0 AS gross_mtd,
+  SUM(c.amount) AS credit_amount,
+  c.type AS credit_type
+FROM base AS b, UNNEST(b.credits) AS c
+GROUP BY b.project_id, b.service_id, c.type;
 """
     ttl_bucket = int(now_ts // BUDGET_STATUS_TTL_SECONDS)
     base_session_id = getattr(getattr(tool_context, "session", None), "id", "default")
@@ -329,7 +348,8 @@ GROUP BY 1;
         user_id=getattr(tool_context, "user_id", None),
     )
     bq_rows = execute_cached_bigquery_sql(sql=mtd_sql, tool_context=bq_ctx)
-    project_spend: dict[str, tuple[float, float]] = {}
+    gross_by_proj_svc: dict[str, dict[str, float]] = {}
+    credits_by_proj_svc: dict[str, dict[str, dict[str, float]]] = {}
     num_to_id: dict[str, str] = {}
     default_currency = "GBP"
     allowed_set = set(allowed_projects) if allowed_projects is not None else None
@@ -346,10 +366,16 @@ GROUP BY 1;
             num_to_id[p_num] = pid
             with _PROJECT_NUMBER_CACHE_LOCK:
                 _PROJECT_NUMBER_CACHE[pid] = p_num
-        project_spend[pid] = (
-            float(row.get("gross_mtd") or 0.0),
-            float(row.get("net_mtd") or 0.0),
-        )
+        sid = str(row.get("service_id") or "").strip()
+        gross_val = float(row.get("gross_mtd") or 0.0)
+        if gross_val != 0.0:
+            proj_svc = gross_by_proj_svc.setdefault(pid, {})
+            proj_svc[sid] = proj_svc.get(sid, 0.0) + gross_val
+        c_type = str(row.get("credit_type") or "").strip().upper()
+        c_amt = float(row.get("credit_amount") or 0.0)
+        if c_type and c_amt != 0.0:
+            svc_credits = credits_by_proj_svc.setdefault(pid, {}).setdefault(sid, {})
+            svc_credits[c_type] = svc_credits.get(c_type, 0.0) + c_amt
 
     # Fall back to CRM projects().get() only for project-scoped budgets whose projects
     # had no MTD billing rows (e.g. zero spend this month) and are not yet cached.
@@ -412,51 +438,87 @@ GROUP BY 1;
 
         amount, b_currency, amount_type = _parse_budget_amount(budget)
         currency = b_currency or default_currency
-        credit_treatment = str(b_filter.get("creditTypesTreatment") or "INCLUDE_ALL_CREDITS")
-        use_gross = credit_treatment == "EXCLUDE_ALL_CREDITS"
-
-        if matched_projects is not None:
-            raw_actual = sum(
-                project_spend.get(pid, (0.0, 0.0))[0 if use_gross else 1]
-                for pid in matched_projects
-            )
-        else:
-            raw_actual = sum(vals[0 if use_gross else 1] for vals in project_spend.values())
-        actual_spend = (
-            _clamp_spend(max(0.0, raw_actual)) if not use_gross else _clamp_spend(raw_actual)
+        credit_treatment = str(
+            b_filter.get("creditTypesTreatment") or "INCLUDE_ALL_CREDITS"
+        ).upper()
+        specified_credits = {
+            str(ct).strip().upper() for ct in (b_filter.get("creditTypes") or []) if str(ct).strip()
+        }
+        scoped_services = {
+            str(s).split("/")[-1].strip()
+            for s in (b_filter.get("services") or [])
+            if str(s).strip()
+        }
+        eval_projects = (
+            matched_projects
+            if matched_projects is not None
+            else sorted(set(gross_by_proj_svc) | set(credits_by_proj_svc))
         )
+        raw_gross = 0.0
+        raw_credits = 0.0
+        for pid in eval_projects:
+            for sid, g_amt in gross_by_proj_svc.get(pid, {}).items():
+                if not scoped_services or sid in scoped_services:
+                    raw_gross += g_amt
+            if credit_treatment == "EXCLUDE_ALL_CREDITS":
+                continue
+            for sid, c_map in credits_by_proj_svc.get(pid, {}).items():
+                if scoped_services and sid not in scoped_services:
+                    continue
+                if credit_treatment == "INCLUDE_SPECIFIED_CREDITS" and specified_credits:
+                    raw_credits += sum(
+                        amt for ctype, amt in c_map.items() if ctype in specified_credits
+                    )
+                else:
+                    raw_credits += sum(c_map.values())
+
+        if credit_treatment == "EXCLUDE_ALL_CREDITS":
+            actual_spend = _clamp_spend(raw_gross)
+        else:
+            actual_spend = _clamp_spend(max(0.0, raw_gross + raw_credits))
         projected_spend = _clamp_spend(actual_spend * forecast_factor)
 
         filter_notes: list[str] = []
         cal_period = str(b_filter.get("calendarPeriod") or "").upper()
         if b_filter.get("customPeriod"):
             filter_notes.append(
-                "uses non-monthly period (CUSTOM); MTD reflects current calendar month"
+                "Uses non-monthly period (CUSTOM); MTD reflects current calendar month"
             )
         elif cal_period and cal_period != "MONTH":
             filter_notes.append(
-                f"uses non-monthly period ({cal_period}); MTD reflects current calendar month"
+                f"Uses non-monthly period ({cal_period}); MTD reflects current calendar month"
             )
         if matched_projects is not None and len(matched_projects) < len(scoped_projects_raw):
             filter_notes.append(
-                f"spans {len(scoped_projects_raw)} projects; MTD reflects only your "
+                f"Spans {len(scoped_projects_raw)} projects; MTD reflects only your "
                 f"{len(matched_projects)} permitted project(s)"
             )
-        if b_filter.get("services"):
-            filter_notes.append("service-filtered")
-        if b_filter.get("labels"):
-            filter_notes.append("label-filtered")
-        if b_filter.get("subaccounts"):
-            filter_notes.append("subaccount-filtered")
-        if b_filter.get("resourceAncestors"):
-            filter_notes.append("folder/org-ancestor-filtered")
+        if scoped_services:
+            filter_notes.append(f"Filtered to service(s): {', '.join(sorted(scoped_services))}")
+        if credit_treatment == "INCLUDE_SPECIFIED_CREDITS":
+            if specified_credits:
+                filter_notes.append(
+                    f"Applies specified credits only ({', '.join(sorted(specified_credits))})"
+                )
+            else:
+                filter_notes.append(
+                    "Specifies INCLUDE_SPECIFIED_CREDITS with no creditTypes; treated as all credits"
+                )
         if matched_projects is None and clean_project:
-            filter_notes.append("account-wide budget evaluated against selected project spend")
-        scope_note = (
-            f"Budget is {', '.join(filter_notes)}; MTD figure reflects full matching project spend."
-            if filter_notes
-            else None
-        )
+            filter_notes.append("Account-wide budget evaluated against selected project spend")
+        unenforced_slices: list[str] = []
+        if b_filter.get("labels"):
+            unenforced_slices.append("labels")
+        if b_filter.get("subaccounts"):
+            unenforced_slices.append("subaccounts")
+        if b_filter.get("resourceAncestors"):
+            unenforced_slices.append("resource ancestors")
+        if unenforced_slices:
+            filter_notes.append(
+                f"MTD does not apply {', '.join(unenforced_slices)} filter(s) — "
+                "verify exact Cloud Billing scope"
+            )
+        scope_note = ". ".join(filter_notes) + "." if filter_notes else None
 
         entry = _evaluate_budget_thresholds(
             budget=budget,
