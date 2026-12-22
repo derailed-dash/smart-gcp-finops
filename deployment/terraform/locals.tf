@@ -32,6 +32,7 @@ locals {
     "cloudasset.googleapis.com",
     "developerknowledge.googleapis.com",
     "agentregistry.googleapis.com",
+    "apphub.googleapis.com",
   ]
 
 
