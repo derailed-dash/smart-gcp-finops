@@ -58,7 +58,7 @@
 [x] Fix Vertex branding in UI
 [x] Implement API rate limiting
 [x] Update Terraform variables and CI/CD pipelines to ensure `google_cloud_location` / `GOOGLE_CLOUD_LOCATION` is explicitly set to `"global"` to prevent regional Gemini model routing errors (like 404 on `gemini-3.5-flash`).
-[~] Create blog series
+[~] Create blog series *(drafts live in private sibling repo `../blogs-and-whitepapers/articles/finsavant-blog-series/`)*
   - [x] Arch diagram should show the Agent running in Agent Runtime, MCPs and other tools, and Agent Registry link
   - [x] Blog part 1
   - [x] Blog part 2

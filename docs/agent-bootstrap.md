@@ -157,6 +157,7 @@ All tests pass successfully under the new architecture:
   3. **CI/CD Workflow Update:** Updated `.github/workflows/staging.yaml` build step to compile the image using `-f bff/Dockerfile` instead of the root `Dockerfile`.
   4. **Verification:** Verified that all unit and E2E integration tests continue to build and pass successfully.
   5. **Telemetry Hardening:** Explicitly configured the `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true`, `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`, and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=EVENT_ONLY` environment variables in the Agent Runtime deployment pipelines. This enables full OpenTelemetry tracing and captures input/output content (prompts, responses, and tool definitions) in trace spans, which is mandatory for offline evaluations and online platform monitoring.
+     - *Follow-up fix (2026-12-22):* Discovered that `google.adk.cli api_server` ignores those env vars at runtime and bypasses `AgentRuntimeApp.set_up()`, leaving Cloud Trace empty (`0` traces) and the Agent Runtime trace-based Dashboard charts blank (`Token usage by input/output`, model call/latency/error charts). Added `--otel_to_cloud` explicitly to `CMD` in [agent/Dockerfile](../agent/Dockerfile).
 
 ## 13. Auto-Create Session Monkeypatching (2026-07-04)
 

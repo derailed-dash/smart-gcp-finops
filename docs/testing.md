@@ -286,19 +286,20 @@ Standard ADK telemetry and OpenTelemetry tracing are integrated into the applica
 
 The application logging and telemetry is configured in [logging_and_telemetry.py](../agent/finops_agent/app_utils/logging_and_telemetry.py) and initialised during backend startup (in [fast_api_app.py](../bff/fast_api_app.py) and [agent_runtime_app.py](../agent/finops_agent/agent_runtime_app.py)).
 
-1. **Standard ADK Tracing & Logging**: If `OTEL_TO_CLOUD` is set to `"true"` (or when running on Cloud Run), the app uses standard `google.adk.telemetry` APIs to configure Google Cloud Trace and Cloud Logging exporters. This is safely initialised via `maybe_set_otel_providers()`, which ensures existing global OpenTelemetry providers are not overridden.
+1. **Standard ADK Tracing & Logging**: Both `fast_api_app.py` and `agent_runtime_app.py` call `setup_telemetry()` unconditionally (gating only Cloud Logging setup on `OTEL_TO_CLOUD="true"` / `K_SERVICE`) and register exporters via `maybe_set_otel_providers()`, ensuring existing global OpenTelemetry providers are not overridden. When running `google.adk.cli api_server` directly (as in [agent/Dockerfile](../agent/Dockerfile)), `--otel_to_cloud` **must** be passed explicitly because `api_server` defaults `otel_to_cloud=False` and ignores `OTEL_TO_CLOUD` at runtime.
 2. **GenAI SDK Instrumentation**: The `GoogleGenAiSdkInstrumentor` from `opentelemetry.instrumentation.google_genai` is loaded to instrument all Gemini model calls. This captures detailed metrics and span events for model queries.
 3. **Payload Capture & Logging Hook**:
-   - If `LOGS_BUCKET_NAME` is configured and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is not `"false"`, the app configures an upload completion hook to save full prompt/response contents as JSONL files directly to the GCS bucket at `gs://{LOGS_BUCKET_NAME}/completions`.
-   - In **Dev/Staging**, payload capture is set to `"true"` to record full text prompts and responses in spans and logs.
-   - In **Production**, payload capture is set to `"NO_CONTENT"` to restrict span attributes to metadata only, protecting sensitive customer or billing information.
+   - If `LOGS_BUCKET_NAME` is configured and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is not `"false"`, `setup_telemetry()` enforces `"NO_CONTENT"` and configures an upload completion hook to save metadata-only JSONL completion records (no raw prompts/responses) directly to the GCS bucket at `gs://{LOGS_BUCKET_NAME}/completions`.
+   - Keep `OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental"` so Agent Runtime emits the current GenAI semantic conventions required by its trace-based charts.
+   - In **Staging** (via the custom Dockerfile `api_server` path, which bypasses `AgentRuntimeApp.set_up()`), `staging.yaml` sets `"EVENT_ONLY"` — never `"true"` with `gen_ai_latest_experimental`.
+   - In **Production** (`deploy-to-prod.yaml`), `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is set to `"NO_CONTENT"` to restrict spans and events to metadata only, protecting sensitive customer or billing information.
 
 #### Verifying Tracing in Local Development
 
 For ease of use, all telemetry environment variables are already defined in the local [.env](../.env) file:
-*   `OTEL_TO_CLOUD="true"`: Enables OpenTelemetry trace export to Google Cloud Trace.
+*   `OTEL_TO_CLOUD="true"`: Enables OpenTelemetry trace export to Google Cloud Trace (also pass `--otel_to_cloud` when running `adk web` / `adk api_server`).
 *   `OTEL_SERVICE_NAME="smart-gcp-finops-local"`: The logical service identifier.
-*   `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="true"`: Captures full prompt-response text.
+*   `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="EVENT_ONLY"`: Captures prompt-response events without attaching raw content as span attributes (valid enum values: `NO_CONTENT`, `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT`).
 
 To run and verify local tracing:
 
@@ -332,7 +333,7 @@ To run and verify local tracing:
      - `agent_run`: The ADK agent orchestration process.
      - `call_llm`: The model call span, showing prompt tokens and latency.
      - `execute_tool`: Individual tool executions (e.g. executing BigQuery queries or listing assets).
-   * Click on individual spans to view their attributes. In local/dev runs, you will see the full prompt and response content under `gen_ai.prompt` and `gen_ai.completion` attributes.
+   * Click on individual spans to view their attributes (with `EVENT_ONLY`, prompt and response content is emitted as events rather than span attributes; with `NO_CONTENT`, spans and events contain metadata only).
 ## Interactive Testing via Jupyter Notebook
 
 We provide a Jupyter notebook at [notebooks/adk_app_testing.ipynb](../notebooks/adk_app_testing.ipynb) for interactive development, prototyping, and sandbox evaluation of the FinSavant agent.

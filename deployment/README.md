@@ -108,9 +108,9 @@ For local development and container runtime, configuration is driven by variable
 | `ROOT_CAUSE_THINKING_LEVEL` | GenAI Forensics | Optional override for `RootCauseAnalyst` thinking level (`LOW`, `MEDIUM`, `HIGH`; default `HIGH` in `config.py` — no Terraform variable required). |
 | `GOOGLE_CLOUD_ORGANIZATION` | Infrastructure Scope | (Optional) The numeric ID of the Google Cloud Organization to enable Org-wide Cloud Asset searches. |
 | `LOCAL_DEVELOPER_EMAIL` | Local Scoping / Testing | **Required**. The email address of the developer (e.g. `developer@example.com`) used to look up and filter project access permissions when running locally. |
-| `OTEL_TO_CLOUD` | Telemetry / Tracing | Set to `true` to export OpenTelemetry traces to Google Cloud Trace. |
+| `OTEL_TO_CLOUD` | Telemetry / Tracing | Set to `true` to export OpenTelemetry traces to Google Cloud Trace. *(Note: `google.adk.cli api_server` ignores this env var at runtime when run from a custom Dockerfile — [`agent/Dockerfile`](../agent/Dockerfile) must also pass `--otel_to_cloud` explicitly.)* |
 | `OTEL_SERVICE_NAME` | Telemetry / Tracing | Logical service name used to identify the trace originator (e.g. `smart-gcp-finops-local`). |
-| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Telemetry / Privacy | Controls log content mode: set to `true` in dev/staging to capture full text prompts, and `NO_CONTENT` in production for data privacy. |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Telemetry / Privacy | Controls log content mode: `EVENT_ONLY` in Staging and `NO_CONTENT` in Production (`deploy-to-prod.yaml`) for metadata-only privacy; never set to `true` with `gen_ai_latest_experimental`. *(Note: `setup_telemetry()` in `logging_and_telemetry.py` enforces `NO_CONTENT` whenever `LOGS_BUCKET_NAME` is set, and existing Cloud Run BFF services ignore env changes in Terraform.)* |
 
 ### 3. Google Cloud API Pre-requisites
 
