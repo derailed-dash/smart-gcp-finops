@@ -475,17 +475,6 @@ def get_actual_dashboard_metrics(
         0.0,
         sum(float(row["cost"]) for row in explorer if _is_serverless_service(str(row["service"]))),
     )
-    ai_serverless_spend = max(
-        0.0,
-        sum(
-            float(row["cost"])
-            for row in explorer
-            if _is_ai_or_serverless_service(str(row["service"]))
-        ),
-    )
-    ai_spend = 0.0 if ai_spend < 0.005 else round(ai_spend, 2)
-    serverless_spend = 0.0 if serverless_spend < 0.005 else round(serverless_spend, 2)
-    ai_serverless_spend = 0.0 if ai_serverless_spend < 0.005 else round(ai_serverless_spend, 2)
     ai_share_pct = (
         min(100.0, round((ai_spend / total_explorer_spend) * 100.0, 1))
         if total_explorer_spend > 0
@@ -495,6 +484,14 @@ def get_actual_dashboard_metrics(
         min(100.0, round((serverless_spend / total_explorer_spend) * 100.0, 1))
         if total_explorer_spend > 0
         else 0.0
+    )
+    ai_serverless_spend = max(
+        0.0,
+        sum(
+            float(row["cost"])
+            for row in explorer
+            if _is_ai_or_serverless_service(str(row["service"]))
+        ),
     )
     ai_serverless_share_pct = (
         min(100.0, round((ai_serverless_spend / total_explorer_spend) * 100.0, 1))
@@ -543,11 +540,11 @@ def get_actual_dashboard_metrics(
         "forecastLabel": "Projected end-of-month",
         "anomaliesCount": anomalies_count,
         "zombieWaste": zombie_waste,
-        "aiSpend": ai_spend,
+        "aiSpend": round(ai_spend, 2),
         "aiSharePct": ai_share_pct,
-        "serverlessSpend": serverless_spend,
+        "serverlessSpend": round(serverless_spend, 2),
         "serverlessSharePct": serverless_share_pct,
-        "aiServerlessSpend": ai_serverless_spend,
+        "aiServerlessSpend": round(ai_serverless_spend, 2),
         "aiServerlessSharePct": ai_serverless_share_pct,
         "biggestMover": biggest_mover,
         "recentSpikes": recent_spikes,
