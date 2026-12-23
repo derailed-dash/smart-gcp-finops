@@ -134,3 +134,11 @@
     - [x] Batch 6 quality gate: finalise `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/RUBRIC.md`, UI build/lint, `tiered-rubric-loop`, `local-code-review`, and full `make eval`
 [ ] (Future Phase) Historical Budget Alert Log & Auto-Investigation (Pub/Sub -> BigQuery/Cloud Logging sink for exact historical trigger timestamps and automated spike forensics)
 [ ] (Future Phase) Implement Dynamic Server-Side Chart Rendering (PNG) for text-centric channels like Gemini Enterprise
+[~] (Future Phase) Publish FinSavant to Gemini Enterprise (prep complete; run `make tf-plan` / `make tf-apply` to apply Terraform changes)
+  - [x] Enable `discoveryengine.googleapis.com` in `deployment/terraform/locals.tf` (`deploy_project_services`)
+  - [x] Grant explicit `roles/mcp.toolUser` (`mcp.tools.call`) in `deployment/terraform/variables.tf` (`var.app_sa_roles`) and sync `deployment/README.md`
+  - [ ] Run `make tf-plan` and `make tf-apply` to roll out API enablement and `roles/mcp.toolUser` bindings
+  - [ ] Confirm active Gemini Enterprise licence, create Discovery Engine app (`engine`), and record `GEMINI_ENTERPRISE_APP_ID`
+  - [ ] Grant `roles/aiplatform.user` to `service-${PROJECT_NUMBER}@gcp-sa-discoveryengine.iam.gserviceaccount.com` (and `roles/discoveryengine.editor` + `roles/aiplatform.user` to the publisher/CI identity) in `deployment/terraform/iam.tf`
+  - [ ] Enforce per-user identity / `allowed_projects` scoping inside Agent Runtime for direct `:streamQuery` calls from Gemini Enterprise (which bypass the FastAPI BFF / IAP layer)
+  - [ ] Publish via `agents-cli publish gemini-enterprise --deployment-target="agent_runtime" --registration-type="adk"` (or add to CI/CD) and verify end-to-end in Gemini Enterprise

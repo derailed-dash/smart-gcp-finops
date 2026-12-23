@@ -33,6 +33,7 @@ locals {
     "developerknowledge.googleapis.com",
     "agentregistry.googleapis.com",
     "apphub.googleapis.com",
+    "discoveryengine.googleapis.com",
   ]
 
 

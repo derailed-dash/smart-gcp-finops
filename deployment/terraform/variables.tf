@@ -42,6 +42,7 @@ variable "app_sa_roles" {
     "roles/geminicloudassist.user",
     "roles/cloudaicompanion.user",
     "roles/recommender.viewer",
+    "roles/mcp.toolUser",
   ]
 }
 
